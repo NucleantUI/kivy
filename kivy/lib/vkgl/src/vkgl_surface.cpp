@@ -247,7 +247,14 @@ bool Context::makeSwapchain(Surface &target) {
         }
     }
 
-    const VkSwapchainKHR old = target.swapchain;
+    /* The one before goes first, and is not handed over as oldSwapchain.
+       MoltenVK (1.3.0, initCAMetalLayer) sets the layer's drawable size, then,
+       when the old swapchain still has a frame the display has not taken,
+       sets it to 1x1 to force that frame out, and leaves it there: every
+       frame after is one pixel, stretched over the window. Destroyed first,
+       the 1x1 comes before the size is set. Costs nothing elsewhere: no image
+       of the old one was going to be reused. */
+    destroySwapchain(target);
     VkSwapchainCreateInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     info.surface = target.vkSurface;
@@ -262,15 +269,8 @@ bool Context::makeSwapchain(Surface &target) {
     info.compositeAlpha = alpha;
     info.presentMode = presentMode;
     info.clipped = VK_TRUE;
-    info.oldSwapchain = old;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     const VkResult result = vkCreateSwapchainKHR(device.device, &info, nullptr, &swapchain);
-    if (old != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device.device);
-        vkDestroySwapchainKHR(device.device, old, nullptr);
-    }
-    target.swapchain = VK_NULL_HANDLE;
-    target.swapchainImages.clear();
     if (result != VK_SUCCESS) {
         setLastError("vkCreateSwapchainKHR failed (" + std::to_string((int)result) + ")");
         return false;

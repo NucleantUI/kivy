@@ -639,6 +639,31 @@ def _clear_and_show(storage, color):
     return (width, height), tuple(pixels[:4]), tuple(pixels[-4:])
 
 
+def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
+    # Replacing the swapchain, at another size or at the same, leaves the
+    # frames whole. (MoltenVK 1.3.0 can leave the window's layer with
+    # drawables of one pixel; that needs a frame the display never took, which
+    # this does not produce by itself. The whole test suite in one run does.)
+    storage = native._win
+    if storage.surface is None:
+        pytest.skip('needs the Vulkan GL backend')
+    red = (1, 0, 0, 1)
+    old_size = list(storage.window_size)
+    try:
+        for width, height in ((320, 200), (200, 120), (200, 120), (640, 400)):
+            for _ in range(3):
+                _clear_and_show(storage, red)
+            # The same size again replaces the swapchain too.
+            storage.resize_window(width, height)
+            size, start, end = _clear_and_show(storage, red)
+            assert size == tuple(storage.window_pixel_size)
+            assert start == end == (255, 0, 0, 255)
+    finally:
+        storage.resize_window(*old_size)
+        native.canvas.ask_update()
+        turn(native)
+
+
 def test_two_native_windows_keep_their_events_and_frames_apart(native):
     from kivy.core.window._window_vulkan import _WindowVulkanStorage
     first = native._win
