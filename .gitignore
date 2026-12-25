@@ -98,3 +98,4 @@ wheelhouse/
 kivy/core/window/_window_vulkan.c
 kivy/graphics/vulkan_backend/*.cpp
 kivy/core/image/img_imageio.cpp
+kivy/lib/vkgl/src/vkgl_gl_protos.h

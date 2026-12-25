@@ -1671,6 +1671,11 @@ if c_options['use_vulkan'] in (None, True):
     c_options['use_vulkan'] = vulkan_flags is not None
 
 if c_options['use_vulkan']:
+    # vkgl_gl_protos.h is made from graphics/cgl.pxd, never kept in git.
+    import runpy
+    runpy.run_path(
+        join(src_path, 'kivy', 'lib', 'vkgl', 'generate_gl_protos.py'),
+        run_name='__main__')
     vkgl_sources = [
         'vkgl_api.cpp', 'vkgl_context.cpp', 'vkgl_device.cpp',
         'vkgl_draw.cpp', 'vkgl_frame.cpp', 'vkgl_glsl.cpp',

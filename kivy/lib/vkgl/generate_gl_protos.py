@@ -2,6 +2,9 @@
 
     python kivy/lib/vkgl/generate_gl_protos.py
 
+setup.py runs it before a build with USE_VULKAN, so the header is not kept
+in git.
+
 The function table Kivy draws through is ``GLES2_Context`` in
 ``kivy/graphics/cgl.pxd``. For each member this writes a prototype of the
 function that implements it (``vk_glClear`` for ``glClear``), with the
@@ -9,13 +12,11 @@ member's exact signature, and one row of the table ``vkgl_get_proc_address``
 searches. ``vkgl_api.cpp`` defines the functions; a definition whose
 signature drifts from cgl.pxd then fails to compile instead of being called
 through the wrong pointer type.
-
-Rerun it when cgl.pxd changes.
 """
 import re
-from os.path import dirname, join
+from os.path import abspath, dirname, exists, join
 
-here = dirname(__file__)
+here = dirname(abspath(__file__))
 pxd = open(join(here, '..', '..', 'graphics', 'cgl.pxd')).read()
 
 body = pxd.split('ctypedef struct GLES2_Context:')[1].split('\n\n')[0]
@@ -61,6 +62,11 @@ out += [
     '',
 ]
 
-with open(join(here, 'src', 'vkgl_gl_protos.h'), 'w') as fd:
-    fd.write('\n'.join(out))
-print('{} functions'.format(len(functions)))
+# Written only when it changed: the build runs this every time, and a new
+# date on the file would recompile everything that includes it.
+target = join(here, 'src', 'vkgl_gl_protos.h')
+text = '\n'.join(out)
+if not exists(target) or open(target).read() != text:
+    with open(target, 'w') as fd:
+        fd.write(text)
+    print('vkgl_gl_protos.h: {} functions'.format(len(functions)))
