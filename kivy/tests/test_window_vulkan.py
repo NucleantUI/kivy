@@ -15,6 +15,7 @@
 # Run with KIVY_WINDOW=vulkan KIVY_GL_BACKEND=vulkan. To keep the native
 # window off the screen: KCFG_GRAPHICS_WINDOW_STATE=hidden.
 from contextlib import contextmanager
+import time
 from unittest import mock
 
 import pytest
@@ -637,6 +638,129 @@ def _clear_and_show(storage, color):
         pytest.skip('the swapchain cannot be read back here')
     width, height, pixels = shown
     return (width, height), tuple(pixels[:4]), tuple(pixels[-4:])
+
+
+@pytest.fixture
+def display(native):
+    # The native window counted as shown by a display, though it is hidden;
+    # the test makes up the refreshes. Gives the module that waits for them.
+    from kivy.core.window import _window_vulkan
+    storage = native._win
+    if not storage.frame_sync:
+        pytest.skip('this window is not told the refreshes of its display')
+    if not storage.test_event('framesync', a=1):
+        pytest.skip('this platform cannot make up a refresh')
+    _window_vulkan.wait_frame(0)
+    yield _window_vulkan
+    storage.test_event('framesync', a=0)
+    _window_vulkan.wait_frame(0)
+
+
+def test_native_no_refreshes_for_a_window_no_display_shows(native):
+    from kivy.core.window import _window_vulkan
+    if not native._win.frame_sync:
+        pytest.skip('this window is not told the refreshes of its display')
+    assert native._win.get_refresh_rate() >= 0
+    # Hidden (as in the test run) or not, nothing is waited for when no
+    # refresh is to come.
+    if not _window_vulkan.frame_sync_active():
+        start = time.perf_counter()
+        assert _window_vulkan.wait_frame(2) is None
+        assert time.perf_counter() - start < 1
+
+
+def test_native_wait_frame(native, display):
+    storage = native._win
+    assert display.frame_sync_active()
+
+    # A refresh that has come already.
+    storage.test_event('frame', .5)
+    timestamp, period = display.wait_frame(2)
+    assert period == pytest.approx(.5)
+    assert timestamp > 0
+
+    # One that comes while waiting.
+    storage.test_event('frame', .25, .05)
+    start = time.perf_counter()
+    timestamp, period = display.wait_frame(2)
+    waited = time.perf_counter() - start
+    assert period == pytest.approx(.25)
+    assert .03 < waited < 1
+
+    # What the system queued meanwhile is in the window's queue after.
+    storage.test_event('mousedown', 12, 13, 1)
+    storage.test_event('frame', .25, .02)
+    assert display.wait_frame(2) is not None
+    events = []
+    event = storage.poll()
+    while event is not False:
+        events.append(event)
+        event = storage.poll()
+    assert ('mousebuttondown', 12, 13, 1) in events
+    native._mouse_buttons_down.clear()
+
+    # None comes: the timeout, and no more.
+    start = time.perf_counter()
+    assert display.wait_frame(.05) is None
+    assert .04 < time.perf_counter() - start < 1
+
+
+def test_native_clock_is_ticked_by_the_display(native, display):
+    from kivy.clock import Clock
+    storage = native._win
+    source = Clock.frame_source
+    assert source is not None and source.active
+
+    frames = []
+    wait_frame = source.wait_frame
+
+    def recording(timeout):
+        frames.append(wait_frame(timeout))
+        return frames[-1]
+
+    source.wait_frame = recording
+    old_fps = Clock._max_fps
+    Clock._max_fps = 0.
+    try:
+        storage.test_event('frame', 1 / 60, .02)
+        Clock.tick()
+        storage.test_event('frame', 1 / 60, .02)
+        start = time.perf_counter()
+        Clock.tick()
+        waited = time.perf_counter() - start
+    finally:
+        Clock._max_fps = old_fps
+        del source.wait_frame
+    assert len(frames) == 2 and None not in frames
+    assert .01 < waited < 1
+    # The time between the two frames on the display, not our own.
+    assert Clock.frametime == frames[1][0] - frames[0][0]
+
+
+def test_native_refresh_during_a_live_resize_draws_a_frame(native, display):
+    from kivy.clock import Clock
+    storage = native._win
+    old_size = list(storage.window_size)
+    seen = []
+
+    def spy(action, *args):
+        before = Clock.frames
+        result = native._event_filter(action, *args)
+        seen.append((action, Clock.frames - before))
+        return result
+
+    storage.set_event_filter(spy)
+    try:
+        storage.test_event('liveresize', 500, 300, a=1)
+        turn(native)
+    finally:
+        storage.set_event_filter(native._event_filter)
+        storage.resize_window(*old_size)
+        native.canvas.ask_update()
+        turn(native)
+    # The system held the loop: both the new size and the refresh drew a
+    # frame of their own from inside it.
+    assert seen == [('windowresized', 1), ('displayframe', 1)]
 
 
 def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):

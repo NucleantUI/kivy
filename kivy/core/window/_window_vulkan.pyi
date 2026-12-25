@@ -19,9 +19,34 @@ What :meth:`_WindowVulkanStorage.poll` returns is described in
 :mod:`~kivy.core.window.window_vulkan`.
 '''
 
-__all__ = ('_WindowVulkanStorage', 'clipboard_has_text',
+__all__ = ('_WindowVulkanStorage', 'frame_sync_active', 'wait_frame',
+           'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
            'clipboard_use_private')
+
+
+def frame_sync_active():
+    '''Whether refreshes of a display are coming: a window with
+    :attr:`_WindowVulkanStorage.frame_sync` is shown by one (not hidden,
+    minimized or covered). While it is not, :func:`wait_frame` has nothing
+    to wait for.
+    '''
+
+
+def wait_frame(timeout: float):
+    '''Run the system's events, as :meth:`_WindowVulkanStorage.poll` does,
+    until a display has refreshed since the last call.
+
+    Returns ``(timestamp, period)``, in seconds: when the frame now to be
+    drawn reaches the display, on a clock of the display's own, and the time
+    from one refresh to the next. ``None`` when no refresh came within
+    `timeout` seconds, or none is to come.
+
+    It is what :attr:`kivy.clock.ClockBaseBehavior.frame_source` waits on.
+    A refresh that comes while the system holds the event loop (a window
+    being dragged to a new size) is given to the window's event filter as
+    ``'displayframe'`` instead, and to the call made from there.
+    '''
 
 
 def clipboard_has_text():
@@ -80,6 +105,23 @@ class _WindowVulkanStorage:
     def poll(self): ...
 
     def wait_event(self): ...
+
+    @property
+    def frame_sync(self):
+        '''Whether the refreshes of the display the window is on are counted
+        as frames (see :func:`wait_frame`). On with ``[graphics] vsync``,
+        where the system can tell them.
+        '''
+
+    def set_frame_sync(self, enabled):
+        '''Start or stop counting the display's refreshes as frames. False
+        where the system cannot tell them.
+        '''
+
+    def get_refresh_rate(self):
+        '''Refreshes a second of the display the window is on; 0 when not
+        known.
+        '''
 
     def get_current_key_modifiers(self): ...
 

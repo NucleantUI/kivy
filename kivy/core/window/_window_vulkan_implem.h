@@ -249,6 +249,41 @@ int kvw_clipboard_set_text(const char *text);
    so that a test run does not throw away what the user copied. */
 void kvw_clipboard_use_private(int private_clipboard);
 
+/* MARK: - Frames */
+
+/* A refresh of a display a window is on. */
+typedef struct kvw_frame {
+    /* When the frame now to be drawn reaches the display, in seconds, on a
+       clock of the display's own: only differences mean something. */
+    double timestamp;
+    /* From one refresh to the next, in seconds. */
+    double period;
+} kvw_frame;
+
+/* A refresh that came while the system holds the event loop (a window
+   dragged to a new size, a menu held open), when kvw_wait_frame() cannot
+   return: called from inside kvw_pump() so that a frame can be drawn. */
+typedef void (*kvw_frame_callback)(kvw_window *window, const kvw_frame *frame, void *userdata);
+
+/* Whether the refreshes of the display the window is on count as frames.
+   Off by default. It follows the window from display to display. 0 where
+   the system cannot tell the refreshes: the caller then paces itself. */
+int kvw_window_set_frame_sync(kvw_window *window, int enabled);
+void kvw_window_set_frame_callback(kvw_window *window, kvw_frame_callback callback, void *userdata);
+
+/* Refreshes a second of the display the window is on; 0 when unknown. */
+double kvw_window_refresh_rate(kvw_window *window);
+
+/* 1 while refreshes are coming: a window with frame sync on is shown by a
+   display (not hidden, minimized or covered). */
+int kvw_frame_sync_active(void);
+
+/* Does what kvw_pump() does until a display has refreshed since the last
+   call, or `timeout` seconds have passed. 1 with `frame` filled. 0 after
+   the timeout, when no refresh is coming, and when called from inside
+   kvw_pump() (from one of the callbacks). */
+int kvw_wait_frame(double timeout, kvw_frame *frame);
+
 /* MARK: - Tests */
 
 /* Sends the window a made-up system event, through the same path a real
@@ -258,7 +293,11 @@ void kvw_clipboard_use_private(int private_clipboard);
    virtual key code, b: KVW_MOD_* held, text: the characters it types),
    "close" (the window's close button), "liveresize" (x, y: the size the
    window is dragged to; it happens at the next kvw_pump(), from inside it,
-   as when the system holds the event loop). 0 if not supported. */
+   as when the system holds the event loop; a: 1 for a refresh of the
+   display to come during it), "framesync" (a: 1 makes the window count as
+   shown by a display though it is hidden, 0 ends that), "frame" (a refresh
+   of the window's display; x: its period in seconds, y: how long from now
+   it comes, 0 for at once). 0 if not supported. */
 int kvw_window_test_event(kvw_window *window, const char *kind, double x, double y, int a, int b, const char *text);
 
 #ifdef __cplusplus

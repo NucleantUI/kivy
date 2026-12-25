@@ -11,6 +11,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <math.h>
@@ -280,6 +281,13 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 @property(nonatomic) BOOL blocksScreensaver;
 @property(nonatomic) NSSize reportedSize;
 @property(nonatomic) BOOL testLiveResize;
+/* The display's refreshes as frames. The link is a CADisplayLink; it keeps
+   this object alive until it is invalidated. */
+@property(nonatomic, strong) id displayLink;
+@property(nonatomic) kvw_frame_callback frameCallback;
+@property(nonatomic) void *frameUserdata;
+@property(nonatomic) BOOL testTicks;
+@property(nonatomic) BOOL testTickInLiveResize;
 - (kvw_queue *)queue;
 - (void)applyCursorVisibility;
 - (BOOL)isMaximized;
@@ -287,10 +295,21 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 - (void)backingChanged;
 - (void)setContentSizeKeepingTopLeft:(NSSize)size;
 - (void)testLiveResizeTo:(NSSize)size;
+- (BOOL)ticks;
+- (void)refreshed:(kvw_frame)frame;
 @end
 
 /* Application-defined events this file posts to itself. */
-enum { KVW_SUBTYPE_TEST_LIVE_RESIZE = 0x4b56 };
+enum { KVW_SUBTYPE_TEST_LIVE_RESIZE = 0x4b56, KVW_SUBTYPE_WAKE = 0x4b57 };
+
+/* The last refresh of a display, until kvw_wait_frame() has given it. */
+static kvw_frame g_frame;
+static BOOL g_frame_ticked = NO;
+/* kvw_wait_frame() is waiting in the system's queue. */
+static BOOL g_waiting_frame = NO;
+/* An event is being handled: a loop of the system's own may be running. */
+static BOOL g_dispatching = NO;
+static BOOL g_in_frame_callback = NO;
 
 @implementation KVWWindow
 
@@ -576,10 +595,57 @@ static int kvw_button(NSEvent *event) {
     [self.window setFrame:[self.window frameRectForContentRect:content] display:YES];
 }
 
+/* Whether refreshes are coming for this window. */
+- (BOOL)ticks {
+    if (self.testTicks) return YES;
+    if (!self.displayLink) return NO;
+    NSWindow *window = self.window;
+    return window.isVisible && !window.isMiniaturized && (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
+- (void)displayLinkFired:(CADisplayLink *)link API_AVAILABLE(macos(14.0)) {
+    kvw_frame frame;
+    frame.timestamp = link.targetTimestamp;
+    frame.period = link.targetTimestamp - link.timestamp;
+    if (frame.period <= 0) frame.period = link.duration;
+    [self refreshed:frame];
+}
+
+- (void)refreshed:(kvw_frame)frame {
+    g_frame = frame;
+    g_frame_ticked = YES;
+    if (g_dispatching) {
+        /* The system holds the loop: nobody is waiting for this one. */
+        if (self.frameCallback && !g_in_frame_callback) {
+            g_in_frame_callback = YES;
+            g_frame_ticked = NO;
+            self.frameCallback((__bridge kvw_window *)self, &frame, self.frameUserdata);
+            g_in_frame_callback = NO;
+        }
+    } else if (g_waiting_frame) {
+        /* Nothing else makes the wait in the system's queue return. */
+        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:0
+                                       windowNumber:0
+                                            context:nil
+                                            subtype:KVW_SUBTYPE_WAKE
+                                              data1:0
+                                              data2:0];
+        [NSApp postEvent:wake atStart:YES];
+    }
+}
+
 /* What a drag of the window's edge does, with no hand on the mouse. */
 - (void)testLiveResizeTo:(NSSize)size {
     self.testLiveResize = YES;
     [self setContentSizeKeepingTopLeft:size];
+    if (self.testTickInLiveResize) {
+        self.testTickInLiveResize = NO;
+        kvw_frame frame = {CACurrentMediaTime() + 1.0 / 60, 1.0 / 60};
+        [self refreshed:frame];
+    }
     self.testLiveResize = NO;
     [self windowDidEndLiveResize:[NSNotification notificationWithName:NSWindowDidEndLiveResizeNotification
                                                                object:self.window]];
@@ -732,9 +798,27 @@ int kvw_init(void) {
     }
 }
 
+/* Hands one event of the system's queue on. */
+static void kvw_dispatch(NSEvent *event) {
+    if (event.type == NSEventTypeApplicationDefined && event.subtype == KVW_SUBTYPE_WAKE) return;
+    g_dispatching = YES;
+    if (event.type == NSEventTypeApplicationDefined && event.subtype == KVW_SUBTYPE_TEST_LIVE_RESIZE) {
+        id delegate = event.window.delegate;
+        if ([delegate isKindOfClass:[KVWWindowState class]]) {
+            [(KVWWindowState *)delegate testLiveResizeTo:NSMakeSize(event.data1, event.data2)];
+        }
+    } else if (event.type == NSEventTypeKeyUp && (event.modifierFlags & NSEventModifierFlagCommand)) {
+        /* NSApp drops the key-up of a key let go while command is held. */
+        [NSApp.keyWindow sendEvent:event];
+    } else {
+        [NSApp sendEvent:event];
+    }
+    g_dispatching = NO;
+}
+
 void kvw_pump(void) {
-    /* Already inside AppKit (a frame drawn from the resize callback): what
-       is queued will be taken when the outer call goes on. */
+    /* Already inside AppKit (a frame drawn from a callback): what is queued
+       will be taken when the outer call goes on. */
     if (g_pumping) return;
     g_pumping = YES;
     @autoreleasepool {
@@ -744,23 +828,48 @@ void kvw_pump(void) {
                                                    inMode:NSDefaultRunLoopMode
                                                   dequeue:YES];
             if (!event) break;
-            if (event.type == NSEventTypeApplicationDefined && event.subtype == KVW_SUBTYPE_TEST_LIVE_RESIZE) {
-                id delegate = event.window.delegate;
-                if ([delegate isKindOfClass:[KVWWindowState class]]) {
-                    [(KVWWindowState *)delegate testLiveResizeTo:NSMakeSize(event.data1, event.data2)];
-                }
-                continue;
-            }
-            /* NSApp drops the key-up of a key let go while command is
-               held. */
-            if (event.type == NSEventTypeKeyUp && (event.modifierFlags & NSEventModifierFlagCommand)) {
-                [NSApp.keyWindow sendEvent:event];
-            } else {
-                [NSApp sendEvent:event];
-            }
+            kvw_dispatch(event);
         }
     }
     g_pumping = NO;
+}
+
+int kvw_frame_sync_active(void) {
+    for (KVWWindowState *state in kvw_windows()) {
+        if ([state ticks]) return 1;
+    }
+    return 0;
+}
+
+int kvw_wait_frame(double timeout, kvw_frame *frame) {
+    if (g_pumping) return 0;
+    /* A refresh from before, whose frame is already on the display: too
+       late to draw for. */
+    if (g_frame_ticked && g_frame.timestamp < CACurrentMediaTime()) g_frame_ticked = NO;
+    if (!g_frame_ticked) {
+        if (!kvw_frame_sync_active()) return 0;
+        g_pumping = YES;
+        g_waiting_frame = YES;
+        @autoreleasepool {
+            NSDate *until = [NSDate dateWithTimeIntervalSinceNow:timeout < 0 ? 0 : timeout];
+            while (!g_frame_ticked) {
+                NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                    untilDate:until
+                                                       inMode:NSDefaultRunLoopMode
+                                                      dequeue:YES];
+                if (!event) break;
+                kvw_dispatch(event);
+                /* The window may just have been hidden or closed. */
+                if (!kvw_frame_sync_active()) break;
+            }
+        }
+        g_waiting_frame = NO;
+        g_pumping = NO;
+    }
+    if (!g_frame_ticked) return 0;
+    g_frame_ticked = NO;
+    if (frame) *frame = g_frame;
+    return 1;
 }
 
 void kvw_wait(double timeout) {
@@ -900,6 +1009,9 @@ void kvw_window_destroy(kvw_window *window) {
         state.blocksScreensaver = NO;
         kvw_update_screensaver();
         state.resizeCallback = NULL;
+        state.frameCallback = NULL;
+        state.testTicks = NO;
+        kvw_window_set_frame_sync(window, 0);
         kvw_queue_close(state.queue);
         state.window.delegate = nil;
         [state.window orderOut:nil];
@@ -912,6 +1024,42 @@ void kvw_window_set_resize_callback(kvw_window *window, kvw_resize_callback call
     KVWWindowState *state = kvw_state(window);
     state.resizeCallback = callback;
     state.resizeUserdata = userdata;
+}
+
+int kvw_window_set_frame_sync(kvw_window *window, int enabled) {
+    KVWWindowState *state = kvw_state(window);
+    if (@available(macOS 14.0, *)) {
+        if (enabled && !state.displayLink) {
+            /* The view's own: it follows the window to another display. */
+            CADisplayLink *link = [state.view displayLinkWithTarget:state selector:@selector(displayLinkFired:)];
+            /* The common modes: also while the system tracks the mouse. */
+            [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            state.displayLink = link;
+        } else if (!enabled && state.displayLink) {
+            [(CADisplayLink *)state.displayLink invalidate];
+            state.displayLink = nil;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void kvw_window_set_frame_callback(kvw_window *window, kvw_frame_callback callback, void *userdata) {
+    KVWWindowState *state = kvw_state(window);
+    state.frameCallback = callback;
+    state.frameUserdata = userdata;
+}
+
+double kvw_window_refresh_rate(kvw_window *window) {
+    NSScreen *screen = kvw_state(window).window.screen ?: NSScreen.mainScreen;
+    if (!screen) return 0;
+    if (@available(macOS 12.0, *)) return (double)screen.maximumFramesPerSecond;
+    CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    if (!mode) return 0;
+    double rate = CGDisplayModeGetRefreshRate(mode);
+    CGDisplayModeRelease(mode);
+    return rate;
 }
 
 void *kvw_window_surface_handle(kvw_window *window) {
@@ -1206,7 +1354,33 @@ int kvw_window_test_event(kvw_window *window, const char *kind, double x, double
             return 1;
         }
 
+        if (!strcmp(kind, "framesync")) {
+            state.testTicks = a != 0;
+            return 1;
+        }
+
+        if (!strcmp(kind, "frame")) {
+            double period = x > 0 ? x : 1.0 / 60;
+            if (y <= 0) {
+                kvw_frame frame = {CACurrentMediaTime() + period, period};
+                [state refreshed:frame];
+            } else {
+                /* On the main loop, as a display link's: it comes while
+                   kvw_wait_frame() waits. */
+                __weak KVWWindowState *weak = state;
+                CFRunLoopTimerRef timer = CFRunLoopTimerCreateWithHandler(
+                    NULL, CFAbsoluteTimeGetCurrent() + y, 0, 0, 0, ^(CFRunLoopTimerRef fired) {
+                        kvw_frame frame = {CACurrentMediaTime() + period, period};
+                        [weak refreshed:frame];
+                    });
+                CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+                CFRelease(timer);
+            }
+            return 1;
+        }
+
         if (!strcmp(kind, "liveresize")) {
+            state.testTickInLiveResize = a != 0;
             /* Through the system's queue: it has to happen inside
                kvw_pump(), as a real one does. */
             NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined

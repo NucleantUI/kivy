@@ -23,6 +23,7 @@ HEADLESS = environ.get('KIVY_VULKAN_HEADLESS', '0').lower() not in (
 
 if not HEADLESS:
     # An ImportError here makes Kivy go on to its next window provider.
+    from kivy.core.window import _window_vulkan as _native
     from kivy.core.window._window_vulkan import _WindowVulkanStorage
 
 
@@ -266,6 +267,18 @@ def _make_storage():
     return _HeadlessStorage() if HEADLESS else _WindowVulkanStorage()
 
 
+class _DisplayFrames:
+    # Clock.frame_source: the refreshes of the displays the native windows
+    # are on, whichever window it is.
+
+    @property
+    def active(self):
+        return _native.frame_sync_active()
+
+    def wait_frame(self, timeout):
+        return _native.wait_frame(timeout)
+
+
 
 class VulkanMotionEvent(MotionEvent):
 
@@ -406,6 +419,9 @@ class WindowVulkan(WindowBase):
             self.system_size = self._win.setup_window(
                 pos[0], pos[1], w, h, self.borderless, self.fullscreen,
                 resizable, state, self.get_gl_backend_name())
+
+            if getattr(self._win, 'frame_sync', False):
+                Clock.frame_source = _DisplayFrames()
 
             self._update_density()
             self._update_dpi()
@@ -693,6 +709,12 @@ class WindowVulkan(WindowBase):
             # The system holds the event loop while a window is being
             # resized: draw the frame from here. Not before the window is
             # initialized, when GL is not ready for the Clock's callbacks.
+            if self.initialized:
+                EventLoop.idle()
+
+        elif action == 'displayframe':
+            # A refresh of the display while the system holds the event
+            # loop: what moves goes on moving.
             if self.initialized:
                 EventLoop.idle()
 

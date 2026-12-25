@@ -1,4 +1,5 @@
-__all__ = ('_WindowVulkanStorage', 'clipboard_has_text',
+__all__ = ('_WindowVulkanStorage', 'frame_sync_active', 'wait_frame',
+           'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
            'clipboard_use_private')
 
@@ -103,6 +104,20 @@ cdef extern from "_window_vulkan_implem.h" nogil:
 
     ctypedef void (*kvw_resize_callback)(
         kvw_window *window, int width, int height, void *userdata)
+
+    ctypedef struct kvw_frame:
+        double timestamp
+        double period
+
+    ctypedef void (*kvw_frame_callback)(
+        kvw_window *window, const kvw_frame *frame, void *userdata)
+
+    int kvw_window_set_frame_sync(kvw_window *window, int enabled)
+    void kvw_window_set_frame_callback(
+        kvw_window *window, kvw_frame_callback callback, void *userdata)
+    double kvw_window_refresh_rate(kvw_window *window)
+    int kvw_frame_sync_active()
+    int kvw_wait_frame(double timeout, kvw_frame *frame) nogil
 
     kvw_window *kvw_window_create(const kvw_window_config *config)
     void kvw_window_destroy(kvw_window *window)
@@ -272,6 +287,45 @@ cdef void _on_live_resize(kvw_window *window, int width, int height,
             storage._pending_error = error
 
 
+# A refresh that came while the system held the event loop: wait_frame()
+# gives it to the frame drawn from the callback.
+cdef object _nested_frame = None
+
+
+def frame_sync_active():
+    return bool(kvw_frame_sync_active()) or _nested_frame is not None
+
+
+def wait_frame(double timeout):
+    global _nested_frame
+    cdef kvw_frame frame
+    cdef int got
+    if _nested_frame is not None:
+        nested, _nested_frame = _nested_frame, None
+        return nested
+    with nogil:
+        got = kvw_wait_frame(timeout, &frame)
+    if not got:
+        return None
+    return frame.timestamp, frame.period
+
+
+cdef void _on_nested_frame(kvw_window *window, const kvw_frame *frame,
+                           void *userdata) noexcept with gil:
+    # Called from inside kvw_pump() while the system holds the event loop.
+    global _nested_frame
+    cdef _WindowVulkanStorage storage = <_WindowVulkanStorage>userdata
+    _nested_frame = (frame.timestamp, frame.period)
+    try:
+        if storage._event_filter is not None:
+            storage._event_filter('displayframe')
+    except BaseException as error:
+        if storage._pending_error is None:
+            storage._pending_error = error
+    finally:
+        _nested_frame = None
+
+
 cdef class _WindowVulkanStorage:
     cdef kvw_window *_window
     cdef readonly object surface
@@ -279,6 +333,7 @@ cdef class _WindowVulkanStorage:
     cdef object _pending_error
     cdef object _pushed
     cdef tuple _surface_size
+    cdef readonly bint frame_sync
 
     def __cinit__(self):
         self._window = NULL
@@ -291,6 +346,7 @@ cdef class _WindowVulkanStorage:
     def __dealloc__(self):
         if self._window != NULL:
             kvw_window_set_resize_callback(self._window, NULL, NULL)
+            kvw_window_set_frame_callback(self._window, NULL, NULL)
 
     # -- lifetime
 
@@ -334,6 +390,8 @@ cdef class _WindowVulkanStorage:
             raise RuntimeError('WindowVulkan: the window could not be made')
         kvw_window_set_resize_callback(
             self._window, _on_live_resize, <void *>self)
+        kvw_window_set_frame_callback(
+            self._window, _on_nested_frame, <void *>self)
 
         kvw_window_metrics(self._window, &metrics)
         if gl_backend == 'vulkan':
@@ -348,13 +406,18 @@ cdef class _WindowVulkanStorage:
                 native_handle=<uintptr_t>kvw_window_surface_handle(
                     self._window))
             vsync = Config.get('graphics', 'vsync', fallback='')
+            wait_display = True
             if vsync not in ('', 'none'):
                 try:
-                    self.surface.set_vsync(int(vsync) != 0)
+                    wait_display = int(vsync) != 0
+                    self.surface.set_vsync(wait_display)
                 except ValueError:
                     Logger.warning(
                         'WindowVulkan: graphics.vsync is not a number: '
                         '%r' % vsync)
+            # With vsync, the display's refreshes are also what ticks the
+            # Clock (see wait_frame).
+            self.frame_sync = wait_display and self.set_frame_sync(True)
         return metrics.width, metrics.height
 
     def teardown_window(self):
@@ -364,6 +427,7 @@ cdef class _WindowVulkanStorage:
             self.surface = None
         if self._window != NULL:
             kvw_window_set_resize_callback(self._window, NULL, NULL)
+            kvw_window_set_frame_callback(self._window, NULL, NULL)
             kvw_window_destroy(self._window)
             self._window = NULL
 
@@ -448,6 +512,16 @@ cdef class _WindowVulkanStorage:
             return
         with nogil:
             kvw_wait(-1)
+
+    def set_frame_sync(self, enabled):
+        if self._window == NULL:
+            return False
+        return bool(kvw_window_set_frame_sync(self._window, bool(enabled)))
+
+    def get_refresh_rate(self):
+        if self._window == NULL:
+            return 0.
+        return kvw_window_refresh_rate(self._window)
 
     def get_current_key_modifiers(self):
         return kvw_key_modifiers()
