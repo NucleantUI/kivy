@@ -113,10 +113,9 @@ class _HeadlessStorage:
         self._event_filter = event_filter
 
     def setup_window(self, x, y, width, height, borderless, fullscreen,
-                     resizable, state, gl_backend):
+                     resizable, state):
         self._size = [int(width), int(height)]
-        if gl_backend == 'vulkan':
-            self.surface = VulkanSurface(*self.window_pixel_size)
+        self.surface = VulkanSurface(*self.window_pixel_size)
         return tuple(self._size)
 
     def teardown_window(self):
@@ -328,7 +327,7 @@ class VulkanMotionEventProvider(MotionEventProvider):
 
 class WindowVulkan(WindowBase):
 
-    gl_backends_allowed = ['vulkan', 'mock']
+    gl_backends_allowed = ['vulkan']
 
     managed_textinput = True
 
@@ -418,7 +417,7 @@ class WindowVulkan(WindowBase):
                      if self._is_desktop else None)
             self.system_size = self._win.setup_window(
                 pos[0], pos[1], w, h, self.borderless, self.fullscreen,
-                resizable, state, self.get_gl_backend_name())
+                resizable, state)
 
             if getattr(self._win, 'frame_sync', False):
                 Clock.frame_source = _DisplayFrames()

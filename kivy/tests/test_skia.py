@@ -9,7 +9,7 @@ import zlib
 
 import pytest
 
-_skia = pytest.importorskip('kivy.lib.skia._skia')
+from kivy.lib.skia import _skia
 
 RED = (255, 0, 0)
 GREEN = (0, 255, 0)

@@ -69,7 +69,6 @@ from kivy.logger import Logger
 from kivy.graphics.texture cimport Texture
 from kivy.graphics.shader cimport Shader
 from kivy.graphics.context cimport get_context
-from kivy.graphics.opengl_utils cimport gl_has_extension
 from kivy.utils import platform
 
 cdef int gles_limts = int(environ.get(
@@ -81,36 +80,26 @@ class GraphicException(Exception):
     '''
 
 # Ellipse and the circles and ellipses of Line are drawn by shaders of their
-# own (below, and in vertex_instructions_line.pxi) where the GL can tell a
-# fragment its distance from the shape's edge in pixels: that takes
-# screen-space derivatives. Elsewhere, and on the mock GL, they stay the
-# triangle fan and the polyline.
-cdef int shape_shaders = -1
+# own (below, and in vertex_instructions_line.pxi): a fragment is told its
+# distance from the shape's edge in pixels.
 cdef int shape_shaders_observed = 0
 
 
 def _reload_shape_shaders(context):
     # A new GL context: the two shaders belong to no canvas, so nothing else
-    # builds them again; and the new context is asked for the extension
-    # again.
-    global shape_shaders
-    shape_shaders = -1
+    # builds them again.
     if ellipse_shader is not None:
         ellipse_shader.reload()
     if ring_shader is not None:
         ring_shader.reload()
 
 
-cdef int has_shape_shaders():
-    global shape_shaders, shape_shaders_observed
-    if shape_shaders < 0:
-        shape_shaders = (
-            cgl_get_initialized_backend_name() != 'mock'
-            and gl_has_extension('OES_standard_derivatives'))
-        if not shape_shaders_observed:
-            shape_shaders_observed = 1
-            get_context().add_reload_observer(_reload_shape_shaders, True)
-    return shape_shaders
+cdef void observe_shape_shaders():
+    # Called when either shader is made.
+    global shape_shaders_observed
+    if not shape_shaders_observed:
+        shape_shaders_observed = 1
+        get_context().add_reload_observer(_reload_shape_shaders, True)
 
 
 include "vertex_instructions_line.pxi"
@@ -1227,6 +1216,7 @@ cdef Shader get_ellipse_shader():
     global ellipse_shader
     if ellipse_shader is None:
         ellipse_shader = Shader(vs=ELLIPSE_VS, fs=ELLIPSE_FS)
+        observe_shape_shaders()
     return ellipse_shader
 
 
@@ -1269,8 +1259,7 @@ cdef class Ellipse(Rectangle):
     cdef int uses_shader(self):
         '''An explicit `segments` asks for that polygon; a custom shader
         draws the geometry it is given. Otherwise the ellipse shader.'''
-        return (self._segments < 3 and not self._needs_fan
-                and has_shape_shaders())
+        return self._segments < 3 and not self._needs_fan
 
     cdef void build(self):
         self._points = []

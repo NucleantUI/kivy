@@ -8,6 +8,7 @@ from libc.stdint cimport int32_t, int64_t, uintptr_t
 from libc.string cimport memset
 
 from kivy.config import Config
+from kivy.graphics.vulkan_backend.vulkan_context import VulkanSurface
 from kivy.logger import Logger
 from kivy.utils import platform
 
@@ -354,7 +355,7 @@ cdef class _WindowVulkanStorage:
         self._event_filter = event_filter
 
     def setup_window(self, x, y, width, height, borderless, fullscreen,
-                     resizable, state, gl_backend):
+                     resizable, state):
         cdef kvw_window_config config
         cdef kvw_metrics metrics
 
@@ -394,30 +395,24 @@ cdef class _WindowVulkanStorage:
             self._window, _on_nested_frame, <void *>self)
 
         kvw_window_metrics(self._window, &metrics)
-        if gl_backend == 'vulkan':
-            # Imported here: with another backend (the mock one, in tests)
-            # the window opens with nothing of Vulkan loaded.
-            from kivy.graphics.vulkan_backend.vulkan_context import (
-                VulkanSurface)
-            self._surface_size = (
-                max(1, metrics.pixel_width), max(1, metrics.pixel_height))
-            self.surface = VulkanSurface(
-                self._surface_size[0], self._surface_size[1],
-                native_handle=<uintptr_t>kvw_window_surface_handle(
-                    self._window))
-            vsync = Config.get('graphics', 'vsync', fallback='')
-            wait_display = True
-            if vsync not in ('', 'none'):
-                try:
-                    wait_display = int(vsync) != 0
-                    self.surface.set_vsync(wait_display)
-                except ValueError:
-                    Logger.warning(
-                        'WindowVulkan: graphics.vsync is not a number: '
-                        '%r' % vsync)
-            # With vsync, the display's refreshes are also what ticks the
-            # Clock (see wait_frame).
-            self.frame_sync = wait_display and self.set_frame_sync(True)
+        self._surface_size = (
+            max(1, metrics.pixel_width), max(1, metrics.pixel_height))
+        self.surface = VulkanSurface(
+            self._surface_size[0], self._surface_size[1],
+            native_handle=<uintptr_t>kvw_window_surface_handle(self._window))
+        vsync = Config.get('graphics', 'vsync', fallback='')
+        wait_display = True
+        if vsync not in ('', 'none'):
+            try:
+                wait_display = int(vsync) != 0
+                self.surface.set_vsync(wait_display)
+            except ValueError:
+                Logger.warning(
+                    'WindowVulkan: graphics.vsync is not a number: '
+                    '%r' % vsync)
+        # With vsync, the display's refreshes are also what ticks the
+        # Clock (see wait_frame).
+        self.frame_sync = wait_display and self.set_frame_sync(True)
         return metrics.width, metrics.height
 
     def teardown_window(self):

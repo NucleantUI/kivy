@@ -228,6 +228,7 @@ cdef Shader get_ring_shader():
     global ring_shader
     if ring_shader is None:
         ring_shader = Shader(vs=RING_VS, fs=RING_FS)
+        observe_shape_shaders()
     return ring_shader
 
 cdef class Line(VertexInstruction):
@@ -437,7 +438,7 @@ cdef class Line(VertexInstruction):
         joints, or center connected without round caps (its ends are at
         the center), the polyline draws it.'''
         cdef int close
-        if not self.ring_shape() or not has_shape_shaders():
+        if not self.ring_shape():
             return 0
         if self.is_hairline():
             return 1
@@ -1885,7 +1886,7 @@ cdef class SmoothLine(Line):
     cdef int uses_ring(self):
         # No caps or joints to honor: the shader's edge is antialiased
         # anyway.
-        return self.ring_shape() and has_shape_shaders()
+        return self.ring_shape()
 
     cdef list ring_line(self):
         # Solid to width - 1, fading out over the overdraw width, as the

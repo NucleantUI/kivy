@@ -45,34 +45,26 @@ class Scene:
         return self.pixel(x, y)[:3]
 
 
+# Half of a color's range: a device rounds it either way.
+ORANGE = ((255, 127, 0), (255, 128, 0))
+
+
 @pytest.fixture
 def scene():
     from kivy.base import EventLoop
     EventLoop.ensure_window()
-    from kivy.graphics.cgl import cgl_get_initialized_backend_name
-    if cgl_get_initialized_backend_name() == 'mock':
-        pytest.skip('the mock GL draws nothing')
     return Scene()
-
-
-@pytest.fixture
-def shaded(scene):
-    from kivy.graphics.opengl_utils import gl_has_extension
-    if not gl_has_extension('OES_standard_derivatives'):
-        pytest.skip('this GL draws the shapes as a fan and a polyline')
-    return scene
 
 
 def near(found, expected, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(found, expected))
 
 
-def test_ellipses(shaded):
+def test_ellipses(scene):
     from kivy.graphics import (
         Color, Ellipse, Rectangle, RenderContext, StencilPop, StencilPush,
         StencilUnUse, StencilUse)
     from kivy.graphics.texture import Texture
-    scene = shaded
     rgb, pixel = scene.rgb, scene.pixel
     with scene:
         Color(1, 0, 0, 1)
@@ -148,13 +140,12 @@ def test_ellipses(shaded):
     assert rgb(158, 13) == (0, 0, 0)
     # Diamond: the box's corner region is out, though a circle would cover
     # it.
-    assert rgb(260, 40) == (255, 128, 0)
+    assert rgb(260, 40) in ORANGE
     assert rgb(241, 21) == (0, 0, 0)
 
 
-def test_rings(shaded):
+def test_rings(scene):
     from kivy.graphics import Color, Line, RenderContext, SmoothLine
-    scene = shaded
     rgb, pixel = scene.rgb, scene.pixel
     with scene:
         # Full ring, width 4: the stroke is 4 each side of the circle.
@@ -244,7 +235,7 @@ def test_rings(shaded):
     # SmoothLine.
     assert pixel(170, 65)[0] > 200 and rgb(170, 40) == (0, 0, 0)
     # Diamond: the circle at 45 degrees is outside it; its edge is lit.
-    assert rgb(247, 57) == (0, 0, 0) and rgb(242, 52) == (255, 128, 0)
+    assert rgb(247, 57) == (0, 0, 0) and rgb(242, 52) in ORANGE
     # Own shader: its color, as a polyline.
     assert any(rgb(290, y) == (0, 255, 255) for y in range(60, 64))
     # Points are still made, when asked for.
@@ -252,9 +243,8 @@ def test_rings(shaded):
     assert full.circle == (45, 190, 35, 0, 360, 183)
 
 
-def test_flat_and_scaled_rings(shaded):
+def test_flat_and_scaled_rings(scene):
     from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Scale
-    scene = shaded
     pixel = scene.pixel
     with scene:
         Color(1, 1, 1, 1)

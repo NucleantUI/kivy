@@ -39,9 +39,8 @@ MAC_KEYS = {
 @pytest.fixture
 def window_vulkan():
     # Not at import: importing Kivy's window package makes the window.
-    return pytest.importorskip(
-        'kivy.core.window.window_vulkan',
-        reason='Kivy was built without the Vulkan window')
+    from kivy.core.window import window_vulkan
+    return window_vulkan
 
 
 class FakeStorage:
@@ -244,8 +243,7 @@ def turn(window, count=2):
 @pytest.fixture
 def window(window_vulkan):
     from kivy.core.window import Window
-    if not isinstance(Window, window_vulkan.WindowVulkan):
-        pytest.skip('needs the Vulkan window provider (KIVY_WINDOW=vulkan)')
+    assert isinstance(Window, window_vulkan.WindowVulkan)
     EventLoop.ensure_window()
     # Other tests leave the window turned, or with a density of their own.
     old_rotation, old_density = Window.rotation, Window._density
@@ -516,8 +514,6 @@ def test_native_presents_the_frame_the_right_way_up(native):
     from kivy.graphics.opengl import (
         GL_RGBA, GL_UNSIGNED_BYTE, glReadPixels)
     surface = native._win.surface
-    if surface is None:
-        pytest.skip('needs the Vulkan GL backend')
 
     width, height = (int(v) for v in native.size)
     with native.canvas:
@@ -770,8 +766,6 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
     # drawables of one pixel; that needs a frame the display never took, which
     # this does not produce by itself. The whole test suite in one run does.)
     storage = native._win
-    if storage.surface is None:
-        pytest.skip('needs the Vulkan GL backend')
     red = (1, 0, 0, 1)
     old_size = list(storage.window_size)
     try:
@@ -792,13 +786,11 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
 def test_two_native_windows_keep_their_events_and_frames_apart(native):
     from kivy.core.window._window_vulkan import _WindowVulkanStorage
     first = native._win
-    if first.surface is None:
-        pytest.skip('needs the Vulkan GL backend')
     turn(native)
 
     second = _WindowVulkanStorage()
     second.setup_window(
-        None, None, 200, 120, False, False, True, 'hidden', 'vulkan')
+        None, None, 200, 120, False, False, True, 'hidden')
     try:
         assert list(second.window_size) == [200, 120]
         assert second.get_native_handle() != first.get_native_handle()
@@ -858,8 +850,6 @@ def test_two_kivy_windows_side_by_side(window, window_vulkan):
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.opengl import (
         GL_RGBA, GL_UNSIGNED_BYTE, glReadPixels)
-    if window.get_gl_backend_name() != 'vulkan':
-        pytest.skip('needs the Vulkan GL backend')
 
     first = window
     listeners = list(EventLoop.event_listeners)
