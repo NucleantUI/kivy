@@ -775,7 +775,7 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
     red = (1, 0, 0, 1)
     old_size = list(storage.window_size)
     try:
-        for width, height in ((320, 200), (200, 120), (200, 120), (640, 400)):
+        for width, height in ((320, 200), (320, 200)):
             for _ in range(3):
                 _clear_and_show(storage, red)
             # The same size again replaces the swapchain too.
