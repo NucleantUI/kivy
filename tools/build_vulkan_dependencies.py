@@ -10,10 +10,14 @@
 # Where the libraries come from
 # -----------------------------
 #
-# They are meant to be built here, from the upstream sources in ``UPSTREAM``.
-# **That part is not written yet.** Until it is, ``--nucleant`` reuses the
-# libraries NucleantVulkan has already built from those same tags. It is a
-# shortcut for development and nothing else may come to depend on it:
+# They are built here, from the upstream sources in ``UPSTREAM``, under
+# ``$KIVY_DEPS_ROOT/build`` (sources and build trees; ``--clean`` removes a
+# library's tree once it is installed). Needs git, cmake and ninja, and on
+# Apple's platforms Xcode.
+#
+# ``--nucleant`` is a shortcut for development and nothing may come to depend
+# on it: it reuses libraries NucleantVulkan has already built from the same
+# tags, in place of building them.
 #
 # ``--nucleant release``
 #     the archives of NucleantVulkan's release: downloaded, checked against
@@ -22,16 +26,14 @@
 #     a NucleantVulkan checkout (or the directory holding one), to try
 #     libraries built locally.
 #
-# The headers never come from there: they are the ones a library ships with,
-# when it ships any (Apple's frameworks do), else those of the upstream tag.
-#
 # ::
 #
+#     python tools/build_vulkan_dependencies.py
+#     python tools/build_vulkan_dependencies.py --only shaderc --arch x86_64
+#     python tools/build_vulkan_dependencies.py --platform ios
+#     python tools/build_vulkan_dependencies.py --platform android \
+#         --arch arm64-v8a
 #     python tools/build_vulkan_dependencies.py --nucleant release
-#     python tools/build_vulkan_dependencies.py --nucleant ../NucleantVulkan
-#     python tools/build_vulkan_dependencies.py --nucleant release --platform ios
-#     python tools/build_vulkan_dependencies.py --nucleant release \
-#         --platform android --arch arm64-v8a
 #     python tools/build_vulkan_dependencies.py --list
 #
 # ``KIVY_DEPS_ROOT`` (default ``./kivy-dependencies`` in the Kivy checkout) is
@@ -42,6 +44,7 @@
 # (``determine_vulkan_flags``) reads the same layout.
 
 import argparse
+import ast
 import fnmatch
 import hashlib
 import os
@@ -49,6 +52,7 @@ import platform as host
 import plistlib
 import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -60,8 +64,8 @@ from pathlib import Path
 # What is installed
 
 #: The upstream sources the libraries are built from: (repository, tag).
-#: This is what the build written here has to use; the NucleantVulkan
-#: libraries behind ``--nucleant`` were built from the same tags.
+#: The NucleantVulkan libraries behind ``--nucleant`` were built from the
+#: same tags.
 UPSTREAM = {
     'MoltenVK': ('https://github.com/KhronosGroup/MoltenVK', 'v1.3.0'),
     'shaderc': ('https://github.com/google/shaderc', 'v2024.3'),
@@ -181,11 +185,102 @@ class Bundle:
 
 
 @dataclass(frozen=True)
+class CMakeBuild:
+    # A library built from ``UPSTREAM[source]`` with cmake and ninja.
+
+    #: Shown, and what ``--only`` names.
+    name: str
+    source: str
+    #: The ninja targets to build.
+    targets: tuple
+    #: ``-D`` options, on top of the platform's own.
+    options: tuple = ()
+    #: Paths of the source's ``DEPS`` file to fetch into it (the others are
+    #: for its tests).
+    deps: tuple = ()
+    #: (pattern in the build tree, directory in ``dist``): what is copied.
+    #: ``{lib}`` in the directory is the platform's library directory.
+    outputs: tuple = ()
+    #: (directory in the source tree, directory in ``dist/include``).
+    headers: tuple = ()
+
+    def describe(self):
+        return '{} from {} {} (cmake: {})'.format(
+            self.name, self.source, UPSTREAM[self.source][1],
+            ', '.join(self.targets))
+
+
+@dataclass(frozen=True)
+class MoltenVKBuild:
+    # MoltenVK, built by its own scripts: ``fetchDependencies`` (which
+    # builds what it depends on) and ``make``, both over Xcode.
+
+    name: str
+    #: What ``fetchDependencies`` and ``make`` are given.
+    fetch_flags: tuple
+    make_targets: tuple
+    #: (path in MoltenVK's ``Package/Release``, path in ``dist``); a
+    #: directory (an xcframework) is copied whole.
+    outputs: tuple
+    source: str = 'MoltenVK'
+
+    def describe(self):
+        return '{} from {} {} (make {})'.format(
+            self.name, self.source, UPSTREAM[self.source][1],
+            ' '.join(self.make_targets))
+
+
+#: shaderc as one static archive (itself, glslang and SPIRV-Tools), for
+#: Apple's platforms where it is linked into the extension.
+SHADERC_OPTIONS = (
+    'SHADERC_SKIP_TESTS=ON', 'SHADERC_SKIP_EXAMPLES=ON',
+    'SHADERC_SKIP_COPYRIGHT_CHECK=ON', 'SHADERC_ENABLE_WERROR_COMPILE=OFF',
+    'ENABLE_GLSLANG_BINARIES=OFF', 'SPIRV_SKIP_EXECUTABLES=ON',
+    'SPIRV_WERROR=OFF',
+)
+SHADERC_DEPS = (
+    'third_party/glslang', 'third_party/spirv-headers',
+    'third_party/spirv-tools')
+SHADERC_STATIC = CMakeBuild(
+    name='shaderc', source='shaderc', targets=('shaderc_combined',),
+    options=SHADERC_OPTIONS, deps=SHADERC_DEPS,
+    outputs=(('libshaderc/libshaderc_combined.a', '{lib}'),),
+    headers=(('libshaderc/include/shaderc', 'shaderc'),))
+SHADERC_SHARED = CMakeBuild(
+    name='shaderc', source='shaderc', targets=('shaderc_shared',),
+    options=SHADERC_OPTIONS, deps=SHADERC_DEPS,
+    outputs=(
+        ('libshaderc/*shaderc_shared*.so*', '{lib}'),
+        ('libshaderc/*shaderc_shared*.lib', '{lib}'),
+        ('libshaderc/*shaderc_shared*.dll', 'bin')),
+    headers=(('libshaderc/include/shaderc', 'shaderc'),))
+VULKAN_LOADER = CMakeBuild(
+    name='vulkan-loader', source='Vulkan-Loader', targets=('vulkan',),
+    options=(
+        'UPDATE_DEPS=ON', 'BUILD_TESTS=OFF', 'BUILD_WERROR=OFF'),
+    outputs=(
+        ('loader/libvulkan.so*', '{lib}'),
+        ('loader/vulkan-1.lib', '{lib}'),
+        ('loader/vulkan-1.dll', 'bin')))
+
+
+@dataclass(frozen=True)
 class Platform:
     libraries: tuple
+    #: How the same libraries are built from source, in order.
+    builds: tuple = ()
+    #: ``-D`` options every cmake build of the platform is given. ``{arch}``,
+    #: ``{ndk}`` and ``{archs}`` (every architecture asked for, joined with
+    #: ``;``) are replaced.
+    cmake_options: tuple = ()
+    #: The platform can only be built on these hosts.
+    hosts: tuple = ('macos', 'linux', 'windows')
     #: What ``--arch`` accepts. Empty when one binary serves every
-    #: architecture (Apple's universal binaries).
+    #: architecture.
     archs: tuple = ()
+    #: The one taken when ``--arch`` is not given, where it is not this
+    #: machine's.
+    default_arch: str = ''
     #: Library directory in ``dist``, as ``setup.py`` expects it for this
     #: platform. ``{arch}`` is replaced.
     lib_dir: str = 'lib'
@@ -196,8 +291,16 @@ class Platform:
 
 
 #: One row per platform. This is the only place platforms differ.
+#: The oldest macOS the libraries run on: MoltenVK's own minimum.
+MACOS_DEPLOYMENT_TARGET = '10.15'
+
 PLATFORMS = {
     'macos': Platform(
+        # One binary for both, unless --arch asks for one of them (a
+        # quicker build to develop with).
+        archs=('universal', 'x86_64', 'arm64'),
+        default_arch='universal',
+        hosts=('macos',),
         libraries=(
             # A bare dylib and not the framework: an extension module links
             # it by path. It exports the vk* symbols itself; Apple has no
@@ -207,11 +310,35 @@ PLATFORMS = {
             XCFramework(
                 'shaderc', binary='lib/libshaderc_combined.a',
                 headers='shaderc'),
+        ),
+        builds=(
+            MoltenVKBuild(
+                name='moltenvk', fetch_flags=('--macos',),
+                make_targets=('macos',),
+                outputs=((
+                    'MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib',
+                    'lib/libMoltenVK.dylib'),)),
+            SHADERC_STATIC,
+        ),
+        cmake_options=(
+            'CMAKE_OSX_ARCHITECTURES={archs}',
+            'CMAKE_OSX_DEPLOYMENT_TARGET=' + MACOS_DEPLOYMENT_TARGET,
         )),
     'ios': Platform(
+        hosts=('macos',),
         libraries=(
             XCFramework('MoltenVK', slice_platform='ios'),
             XCFramework('shaderc', headers='shaderc', slice_platform='ios'),
+        ),
+        builds=(
+            MoltenVKBuild(
+                name='moltenvk', fetch_flags=('--ios', '--iossim'),
+                make_targets=('ios', 'iossim'),
+                outputs=((
+                    'MoltenVK/static/MoltenVK.xcframework',
+                    'Frameworks/MoltenVK.xcframework'),)),
+            # shaderc for iOS is not built here yet: it takes a build per
+            # slice and making the xcframework of them.
         ),
         notes='Device and simulator slices are both in the xcframeworks.'),
     'android': Platform(
@@ -221,23 +348,38 @@ PLATFORMS = {
         libraries=(
             Bundle('shaderc', files='*shaderc_shared*'),
         ),
+        builds=(SHADERC_SHARED,),
+        cmake_options=(
+            'CMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake',
+            'ANDROID_ABI={arch}', 'ANDROID_PLATFORM=android-26',
+            'ANDROID_STL=c++_static',
+        ),
         notes='The Vulkan loader (libvulkan.so) is part of Android and of '
-              'the NDK; nothing is fetched for it.'),
+              'the NDK; nothing is fetched for it. Building needs '
+              'ANDROID_NDK_HOME.'),
     'linux': Platform(
         archs=('x86_64', 'aarch64'),
+        hosts=('linux',),
         libraries=(
             Bundle('vulkan-loader', files='*vulkan*'),
             Bundle('shaderc', files='*shaderc_shared*'),
-        )),
+        ),
+        builds=(VULKAN_LOADER, SHADERC_SHARED),
+        cmake_options=('CMAKE_POSITION_INDEPENDENT_CODE=ON',)),
     'windows': Platform(
         archs=('x86_64',),
+        hosts=('windows',),
         checkout_dir='Dependencies/windows',
         libraries=(
             Bundle('vulkan-loader', files='*vulkan*'),
             Bundle('shaderc', files='*shaderc_shared*'),
         ),
+        builds=(VULKAN_LOADER, SHADERC_SHARED),
         notes='Import libraries go to dist/lib, DLLs to dist/bin.'),
 }
+
+#: Room a build tree may take, in GiB: nothing is started with less free.
+BUILD_NEEDS_GIB = 3
 
 
 # -----------------------------------------------------------------------------
@@ -374,15 +516,26 @@ class Job:
     cache: Path
     checkout: Path | None  # None: NucleantVulkan's release archives
     copied: list
+    build_root: Path | None = None   # sources and build trees
+    only: tuple = ()          # names of the builds to make; empty: all
+    clean: bool = False
+    jobs: int = 0
+
+    @property
+    def lib_dir(self):
+        return self.dist / self.platform.lib_dir.format(arch=self.arch)
 
     def note(self, path):
         self.copied.append(path)
 
 
-def install_headers(job):
-    brought = {
-        library.headers for library in job.platform.libraries
-        if isinstance(library, XCFramework) and library.headers}
+def install_headers(job, brought=None):
+    # ``brought``: the header directories that come another way. By
+    # default, those the platform's prebuilt libraries carry.
+    if brought is None:
+        brought = {
+            library.headers for library in job.platform.libraries
+            if isinstance(library, XCFramework) and library.headers}
 
     for headers in HEADERS:
         directories = [
@@ -524,14 +677,248 @@ def install(job):
 
 
 # -----------------------------------------------------------------------------
+# Building from source
+
+def run(command, cwd, log_path, env=None):
+    # Runs ``command``, its output into ``log_path``; the end of it is shown
+    # when the command fails.
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log('  $ {}'.format(' '.join(str(part) for part in command)))
+    with open(log_path, 'ab') as fd:
+        fd.write('\n$ {}\n'.format(
+            ' '.join(str(part) for part in command)).encode())
+        fd.flush()
+        try:
+            result = subprocess.run(
+                [str(part) for part in command], cwd=str(cwd), env=env,
+                stdout=fd, stderr=subprocess.STDOUT)
+        except FileNotFoundError:
+            raise DependencyError(
+                '{} is needed and was not found'.format(command[0]))
+    if result.returncode != 0:
+        with open(log_path, 'rb') as fd:
+            tail = fd.read().decode('utf-8', 'replace').splitlines()[-40:]
+        raise DependencyError(
+            '{} failed ({}). The end of {}:\n{}'.format(
+                command[0], result.returncode, log_path, '\n'.join(tail)))
+
+
+def need_room(path):
+    path.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(path).free / (1 << 30)
+    if free < BUILD_NEEDS_GIB:
+        raise DependencyError(
+            'only {:.1f} GiB free in {}: a build tree may take {} GiB'.format(
+                free, path, BUILD_NEEDS_GIB))
+
+
+def fetch_source(url, ref, target, log_path):
+    # ``url`` at ``ref`` (a tag or a commit) in ``target``, without history.
+    marker = target / '.kivy-fetched'
+    wanted = '{}@{}'.format(url, ref)
+    if marker.exists() and marker.read_text() == wanted:
+        return
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    log('fetching {} {}'.format(url, ref))
+    run(['git', 'init', '-q'], target, log_path)
+    run(['git', 'remote', 'add', 'origin', url], target, log_path)
+    run(['git', 'fetch', '-q', '--depth', '1', 'origin', ref], target,
+        log_path)
+    run(['git', 'checkout', '-q', 'FETCH_HEAD'], target, log_path)
+    marker.write_text(wanted)
+
+
+def read_deps(path):
+    # {path: (url, revision)} of a ``DEPS`` file: Python syntax, a ``vars``
+    # dict and a ``deps`` dict whose values join strings and ``Var('name')``.
+    # Read, not run.
+    tree = ast.parse(path.read_text())
+    tables = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name):
+            tables[node.targets[0].id] = node.value
+    variables = ast.literal_eval(tables['vars']) if 'vars' in tables else {}
+
+    def value(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return value(node.left) + value(node.right)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == 'Var' and len(node.args) == 1:
+            return str(variables[value(node.args[0])])
+        raise DependencyError('{}: not understood'.format(path))
+
+    found = {}
+    if 'deps' in tables and isinstance(tables['deps'], ast.Dict):
+        for key, node in zip(tables['deps'].keys, tables['deps'].values):
+            try:
+                url, _, revision = value(node).rpartition('@')
+            except DependencyError:
+                continue    # a dependency in another form: not one of ours
+            found[value(key)] = (url, revision)
+    return found
+
+
+def copy_outputs(job, root, outputs):
+    count = 0
+    for pattern, directory in outputs:
+        directory = directory.format(
+            lib=job.platform.lib_dir.format(arch=job.arch))
+        for source in sorted(root.glob(pattern)):
+            target = job.dist / directory / source.name
+            if source.is_dir():
+                replace_tree(source, target)
+            elif source.is_symlink():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_symlink() or target.exists():
+                    target.unlink()
+                os.symlink(os.readlink(source), target)
+            else:
+                copy_file(source, target)
+            job.note(target)
+            count += 1
+    return count
+
+
+def cmake_archs(job):
+    if job.arch == 'universal':
+        return 'x86_64;arm64'
+    return job.arch
+
+
+def build_cmake(job, build):
+    url, ref = UPSTREAM[build.source]
+    root = job.build_root / build.source
+    source = root / 'src'
+    tree = root / 'build-{}-{}'.format(job.platform_name, job.arch or 'all')
+    log_path = root / 'build.log'
+    need_room(root)
+
+    fetch_source(url, ref, source, log_path)
+    if build.deps:
+        pinned = read_deps(source / 'DEPS')
+        for path in build.deps:
+            if path not in pinned:
+                raise DependencyError(
+                    '{} is not in the DEPS of {} {}'.format(
+                        path, build.source, ref))
+            fetch_source(
+                pinned[path][0], pinned[path][1], source / path, log_path)
+
+    replaced = {
+        'arch': job.arch, 'archs': cmake_archs(job),
+        'ndk': os.environ.get('ANDROID_NDK_HOME', '')}
+    options = ['CMAKE_BUILD_TYPE=Release',
+               # Some of these projects still ask for a cmake older than
+               # the oldest the current one plays.
+               'CMAKE_POLICY_VERSION_MINIMUM=3.5']
+    options += [option.format(**replaced)
+                for option in job.platform.cmake_options]
+    options += list(build.options)
+    if '{ndk}' in ''.join(job.platform.cmake_options) \
+            and not replaced['ndk']:
+        raise DependencyError('ANDROID_NDK_HOME is not set')
+
+    log('building {} ({})'.format(build.name, tree))
+    run(['cmake', '-S', source, '-B', tree, '-G', 'Ninja']
+        + ['-D' + option for option in options], root, log_path)
+    command = ['cmake', '--build', tree, '--target', *build.targets]
+    if job.jobs:
+        command += ['--parallel', str(job.jobs)]
+    run(command, root, log_path)
+
+    if not copy_outputs(job, tree, build.outputs):
+        raise DependencyError(
+            '{} built nothing of {}'.format(
+                build.name, ', '.join(o[0] for o in build.outputs)))
+    for directory, name in build.headers:
+        target = job.dist / 'include' / name
+        replace_tree(source / directory, target)
+        job.note(target)
+    if job.clean:
+        shutil.rmtree(tree)
+
+
+def build_moltenvk(job, build):
+    url, ref = UPSTREAM[build.source]
+    root = job.build_root / build.source
+    source = root / 'src'
+    log_path = root / 'build.log'
+    need_room(root)
+
+    fetch_source(url, ref, source, log_path)
+    log('building {} ({}); this one takes a while'.format(
+        build.name, source))
+    # Its own script: fetches what MoltenVK depends on, at the commits it
+    # pins, and builds them.
+    run(['./fetchDependencies', *build.fetch_flags], source, log_path)
+    run(['make', *build.make_targets], source, log_path)
+
+    package = source / 'Package' / 'Release'
+    for path, destination in build.outputs:
+        found = package / path
+        if not found.exists():
+            raise DependencyError('{} did not build {}'.format(
+                build.name, found))
+        target = job.dist / destination
+        if found.is_dir():
+            replace_tree(found, target)
+        else:
+            copy_file(found, target)
+        job.note(target)
+    if job.clean:
+        for name in ('External', 'Package', 'build'):
+            if (source / name).exists():
+                shutil.rmtree(source / name)
+        (source / '.kivy-fetched').unlink()
+
+
+def build_from_source(job):
+    builds = [build for build in job.platform.builds
+              if not job.only or build.name in job.only]
+    unknown = set(job.only) - {build.name for build in job.platform.builds}
+    if unknown:
+        raise DependencyError(
+            '{} has no build named {} (it has: {})'.format(
+                job.platform_name, ', '.join(sorted(unknown)),
+                ', '.join(build.name for build in job.platform.builds)))
+    if not job.platform.builds:
+        raise DependencyError(
+            'no build is written for {} yet'.format(job.platform_name))
+    if host_platform() not in job.platform.hosts:
+        raise DependencyError(
+            '{} libraries are built on {}, not on {}'.format(
+                job.platform_name, ' or '.join(job.platform.hosts),
+                host_platform()))
+
+    # Headers of what is built come from its source; the others from the
+    # upstream archives.
+    brought = {name for build in job.platform.builds
+               if isinstance(build, CMakeBuild)
+               for _, name in build.headers}
+    install_headers(job, brought)
+    for build in builds:
+        if isinstance(build, MoltenVKBuild):
+            build_moltenvk(job, build)
+        else:
+            build_cmake(job, build)
+
+
+# -----------------------------------------------------------------------------
 # Command line
 
 def print_platforms():
     for name, platform in PLATFORMS.items():
         archs = ', '.join(platform.archs) or 'universal'
         print('{} ({})'.format(name, archs))
+        for build in platform.builds:
+            print('    builds ' + build.describe())
         for library in platform.libraries:
-            print('    ' + library.describe())
+            print('    --nucleant: ' + library.describe())
         if any(isinstance(lib, Bundle) for lib in platform.libraries):
             print('    libraries in dist/' + platform.lib_dir)
         if platform.notes:
@@ -564,12 +951,14 @@ def resolve_archs(platform_name, platform, asked):
                 '--arch per --deps-root'.format(
                     platform_name, platform.lib_dir))
         return list(dict.fromkeys(asked))
+    if platform.default_arch:
+        return [platform.default_arch]
     if len(platform.archs) == 1:
         return list(platform.archs)
     if platform_name == host_platform():
         if host_arch() not in platform.archs:
             raise DependencyError(
-                'no prebuilt {} libraries for {} (there are: {})'.format(
+                'no {} libraries for {} (there are: {})'.format(
                     platform_name, host_arch(), ', '.join(platform.archs)))
         return [host_arch()]
     if '{arch}' in platform.lib_dir:
@@ -585,14 +974,15 @@ def main(argv=None):
     kivy_root = Path(__file__).resolve().parent.parent
 
     parser = argparse.ArgumentParser(
-        description='Fetch what the Kivy Vulkan backend is built against.')
+        description='Build what the Kivy Vulkan backend is built against.')
     parser.add_argument(
         '--platform', choices=sorted(PLATFORMS),
         help='target platform (default: this machine\'s)')
     parser.add_argument(
         '--arch', action='append', default=[],
-        help='target architecture, may be repeated (default: this '
-             'machine\'s, or every one when each has its own directory)')
+        help='target architecture, may be repeated (default: universal on '
+             'macOS; elsewhere this machine\'s, or every one when each has '
+             'its own directory)')
     parser.add_argument(
         '--deps-root', default=os.environ.get('KIVY_DEPS_ROOT'),
         help='where dist/ is made (default: $KIVY_DEPS_ROOT, else '
@@ -601,6 +991,15 @@ def main(argv=None):
         '--nucleant', metavar='release|PATH',
         help='development shortcut: reuse the libraries NucleantVulkan '
              'built, from its release ("release") or from a checkout (PATH)')
+    parser.add_argument(
+        '--only', action='append', default=[], metavar='NAME',
+        help='build this library only, may be repeated (see --list)')
+    parser.add_argument(
+        '--clean', action='store_true',
+        help='remove each library\'s build tree once it is installed')
+    parser.add_argument(
+        '--jobs', type=int, default=0,
+        help='how many compilers at once (default: the build tool\'s)')
     parser.add_argument(
         '--list', action='store_true',
         help='print what each platform takes, and exit')
@@ -617,17 +1016,8 @@ def main(argv=None):
                 'cannot tell this machine\'s platform, pass --platform')
         platform = PLATFORMS[platform_name]
 
-        if not args.nucleant:
-            raise DependencyError(
-                'building the libraries from source is not written yet '
-                '(to build: {}).\nUntil then, reuse the ones NucleantVulkan '
-                'built: --nucleant release, or --nucleant PATH for a '
-                'checkout.'.format(', '.join(
-                    '{} {}'.format(name, tag)
-                    for name, (_, tag) in UPSTREAM.items())))
-
         checkout = None
-        if args.nucleant != 'release':
+        if args.nucleant and args.nucleant != 'release':
             checkout = Path(args.nucleant).expanduser().resolve()
             if (checkout / 'NucleantVulkan').is_dir():
                 checkout = checkout / 'NucleantVulkan'
@@ -643,11 +1033,19 @@ def main(argv=None):
             job = Job(
                 platform_name=platform_name, platform=platform, arch=arch,
                 dist=deps_root / 'dist', cache=deps_root / 'download',
-                checkout=checkout, copied=[])
-            log('{}{}, libraries from {}'.format(
-                platform_name, ' ' + arch if arch else '',
-                checkout or NUCLEANT_RELEASE_URL))
-            install(job)
+                checkout=checkout, copied=[],
+                build_root=deps_root / 'build', only=tuple(args.only),
+                clean=args.clean, jobs=args.jobs)
+            if args.nucleant:
+                log('{}{}, libraries from {}'.format(
+                    platform_name, ' ' + arch if arch else '',
+                    checkout or NUCLEANT_RELEASE_URL))
+                install(job)
+            else:
+                log('{}{}, libraries built from source in {}'.format(
+                    platform_name, ' ' + arch if arch else '',
+                    job.build_root))
+                build_from_source(job)
             for path in job.copied:
                 log('  ' + str(path.relative_to(deps_root)))
     except DependencyError as error:
