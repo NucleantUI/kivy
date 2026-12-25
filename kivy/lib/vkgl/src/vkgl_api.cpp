@@ -846,9 +846,24 @@ int vkgl_init(void) {
     return 1;
 }
 
+/* vkgl_at_shutdown's callbacks. */
+static std::vector<void (*)(void)> &shutdownCallbacks() {
+    static std::vector<void (*)(void)> callbacks;
+    return callbacks;
+}
+
+void vkgl_at_shutdown(void (*callback)(void)) {
+    if (callback) shutdownCallbacks().push_back(callback);
+}
+
 void vkgl_shutdown(void) {
     if (!g_context) return;
     Context *context = g_context;
+    /* Whoever shares the device goes first: what it holds was made on it. */
+    context->frame.submit();
+    std::vector<void (*)(void)> callbacks;
+    callbacks.swap(shutdownCallbacks());
+    for (auto callback : callbacks) callback();
     context->destroy();
     g_context = nullptr;
     delete context;
@@ -922,6 +937,7 @@ int vkgl_vulkan_handles(vkgl_handles *out) {
     out->queue = device.queue;
     out->queue_family_index = device.queueFamilyIndex;
     out->api_version = device.apiVersion;
+    out->get_instance_proc_addr = (void *)vkGetInstanceProcAddr;
     out->instance_extensions = device.instanceExtensionPointers.data();
     out->instance_extension_count = (uint32_t)device.instanceExtensionPointers.size();
     out->device_extensions = device.deviceExtensionPointers.data();
@@ -929,11 +945,13 @@ int vkgl_vulkan_handles(vkgl_handles *out) {
     return 1;
 }
 
-int vkgl_texture_info_get(uint32_t name, vkgl_texture_info *out) {
-    if (!g_context || !out) return 0;
+static Image *imageOfTexture(uint32_t name) {
+    if (!g_context) return nullptr;
     auto found = g_context->textures.find(name);
-    if (found == g_context->textures.end() || !found->second->image) return 0;
-    const Image &image = *found->second->image;
+    return found == g_context->textures.end() ? nullptr : found->second->image;
+}
+
+static void fillTextureInfo(const Image &image, vkgl_texture_info *out) {
     out->image = (uint64_t)image.image;
     out->format = (uint32_t)image.format;
     out->layout = (uint32_t)image.layout;
@@ -941,18 +959,52 @@ int vkgl_texture_info_get(uint32_t name, vkgl_texture_info *out) {
     out->width = image.width;
     out->height = image.height;
     out->levels = image.levels;
+}
+
+int vkgl_texture_info_get(uint32_t name, vkgl_texture_info *out) {
+    Image *image = imageOfTexture(name);
+    if (!image || !out) return 0;
+    fillTextureInfo(*image, out);
     return 1;
 }
 
 void vkgl_texture_set_layout(uint32_t name, uint32_t layout) {
-    if (!g_context) return;
-    auto found = g_context->textures.find(name);
-    if (found == g_context->textures.end() || !found->second->image) return;
-    found->second->image->layout = (VkImageLayout)layout;
+    Image *image = imageOfTexture(name);
+    if (image) image->layout = (VkImageLayout)layout;
 }
 
 void vkgl_flush_pending(void) {
     if (g_context) g_context->frame.submit();
+}
+
+int vkgl_texture_draw_begin(uint32_t name, int width, int height, vkgl_texture_info *out) {
+    if (!g_context || !out) return 0;
+    Image *image = g_context->beginExternalDraw(name, width, height);
+    if (!image) return 0;
+    fillTextureInfo(*image, out);
+    return 1;
+}
+
+void vkgl_texture_draw_end(uint32_t name, uint32_t layout, int mipmaps) {
+    if (g_context) g_context->endExternalDraw(name, (VkImageLayout)layout, mipmaps != 0);
+}
+
+void *vkgl_texture_drawer(uint32_t name) {
+    Image *image = imageOfTexture(name);
+    return image ? image->external : nullptr;
+}
+
+void vkgl_texture_set_drawer(uint32_t name, void *drawer, void (*release)(void *)) {
+    Image *image = imageOfTexture(name);
+    if (!image) {
+        if (drawer && release) release(drawer);
+        return;
+    }
+    if (image->external && image->releaseExternal && image->external != drawer) {
+        image->releaseExternal(image->external);
+    }
+    image->external = drawer;
+    image->releaseExternal = release;
 }
 
 }  /* extern "C" */

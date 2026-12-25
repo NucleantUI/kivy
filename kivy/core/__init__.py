@@ -59,6 +59,7 @@ PROVIDER_CONFIGS = {
         ('x11', 'window_x11'),
     ],
     'text': [
+        ('skia', 'text_skia'),
         ('pil', 'text_pil'),
         ('sdl3', 'text_sdl3'),
         ('pango', 'text_pango'),
@@ -81,6 +82,7 @@ PROVIDER_CONFIGS = {
         ('ffpyplayer', 'audio_ffpyplayer'),
     ],
     'image': [
+        ('skia', 'img_skia'),
         ('imageio', 'img_imageio'),
         ('dds', 'img_dds'),
         ('sdl3', 'img_sdl3'),

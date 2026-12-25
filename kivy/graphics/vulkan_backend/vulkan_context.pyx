@@ -43,6 +43,7 @@ cdef bint vulkan_handles(VulkanHandles *out) noexcept nogil:
     out.queue = handles.queue
     out.queue_family_index = handles.queue_family_index
     out.api_version = handles.api_version
+    out.get_instance_proc_addr = handles.get_instance_proc_addr
     out.instance_extensions = handles.instance_extensions
     out.instance_extension_count = handles.instance_extension_count
     out.device_extensions = handles.device_extensions
@@ -50,10 +51,8 @@ cdef bint vulkan_handles(VulkanHandles *out) noexcept nogil:
     return True
 
 
-cdef bint vulkan_texture_info(uint32_t texture, VulkanTextureInfo *out) noexcept nogil:
-    cdef vkgl.vkgl_texture_info info
-    if not vkgl.vkgl_texture_info_get(texture, &info):
-        return False
+cdef void _copy_texture_info(
+        vkgl.vkgl_texture_info *info, VulkanTextureInfo *out) noexcept nogil:
     out.image = info.image
     out.format = info.format
     out.layout = info.layout
@@ -61,6 +60,13 @@ cdef bint vulkan_texture_info(uint32_t texture, VulkanTextureInfo *out) noexcept
     out.width = info.width
     out.height = info.height
     out.levels = info.levels
+
+
+cdef bint vulkan_texture_info(uint32_t texture, VulkanTextureInfo *out) noexcept nogil:
+    cdef vkgl.vkgl_texture_info info
+    if not vkgl.vkgl_texture_info_get(texture, &info):
+        return False
+    _copy_texture_info(&info, out)
     return True
 
 
@@ -70,6 +76,35 @@ cdef void vulkan_texture_set_layout(uint32_t texture, uint32_t layout) noexcept 
 
 cdef void vulkan_flush_pending() noexcept nogil:
     vkgl.vkgl_flush_pending()
+
+
+cdef bint vulkan_texture_draw_begin(
+        uint32_t texture, int width, int height,
+        VulkanTextureInfo *out) noexcept nogil:
+    cdef vkgl.vkgl_texture_info info
+    if not vkgl.vkgl_texture_draw_begin(texture, width, height, &info):
+        return False
+    _copy_texture_info(&info, out)
+    return True
+
+
+cdef void vulkan_texture_draw_end(
+        uint32_t texture, uint32_t layout, bint mipmaps) noexcept nogil:
+    vkgl.vkgl_texture_draw_end(texture, layout, mipmaps)
+
+
+cdef void *vulkan_texture_drawer(uint32_t texture) noexcept nogil:
+    return vkgl.vkgl_texture_drawer(texture)
+
+
+cdef void vulkan_texture_set_drawer(
+        uint32_t texture, void *drawer,
+        void (*release)(void *) noexcept nogil) noexcept nogil:
+    vkgl.vkgl_texture_set_drawer(texture, drawer, release)
+
+
+cdef void vulkan_at_shutdown(void (*callback)() noexcept nogil) noexcept nogil:
+    vkgl.vkgl_at_shutdown(callback)
 
 
 cdef class VulkanSurface:

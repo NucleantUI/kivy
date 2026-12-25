@@ -327,7 +327,7 @@ from kivy.clock import Clock
 from kivy.atlas import Atlas
 from kivy.resources import resource_find
 from kivy.utils import platform, path_to_str
-from kivy.setupconfig import USE_SDL3
+from kivy.setupconfig import USE_SDL3, USE_SKIA
 import zipfile
 from collections.abc import Sequence
 from functools import partial
@@ -525,8 +525,14 @@ class ImageLoaderBase(object):
             source = (f"{'zip|' if fname.endswith('.zip') else ''}"
                       f"{self._nocache}|")
             imagedata.source = f'{source}{base_uid}'
-            texture = Texture.create_from_data(
-                imagedata, mipmap=self._mipmap)
+            # An image that holds no pixels (Skia draws it into the texture
+            # on the GPU) makes the texture itself.
+            create = getattr(imagedata.source_image, 'create_texture', None)
+            if create is not None:
+                texture = create(imagedata, self._mipmap)
+            else:
+                texture = Texture.create_from_data(
+                    imagedata, mipmap=self._mipmap)
             if not self._nocache:
                 Cache.append('kv.texture', uid, texture)
             if imagedata.flip_vertical:
@@ -1524,8 +1530,9 @@ class Image(EventDispatcher):
                     # use texture for that.
                     self.populate()
 
-        if pixels is None and self._texture:
-            # use the texture pixels
+        if pixels is None and self.texture:
+            # use the texture pixels (the texture is made if it was not
+            # asked for yet: an image drawn on the GPU holds no data)
             size = self._texture.size
             pixels = self._texture.pixels
 
@@ -1636,6 +1643,9 @@ def _apply_min_raster_size(w, h, min_size=512, max_size=4096):
 # Build platform-specific list from registry
 all_providers = get_provider_modules('image')
 image_libs = []
+
+if USE_SKIA:
+    image_libs.append(make_provider_tuple('skia', all_providers))
 
 if platform in ('macosx', 'ios'):
     image_libs.append(make_provider_tuple('imageio', all_providers))

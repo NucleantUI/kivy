@@ -103,6 +103,9 @@ typedef struct vkgl_handles {
     void *queue;
     uint32_t queue_family_index;
     uint32_t api_version;
+    /* vkGetInstanceProcAddr of the Vulkan library in use, so that whoever
+       shares the device needs to link none itself. */
+    void *get_instance_proc_addr;
     const char *const *instance_extensions;
     uint32_t instance_extension_count;
     const char *const *device_extensions;
@@ -133,6 +136,33 @@ void vkgl_texture_set_layout(uint32_t name, uint32_t layout);
 /* Submits everything recorded so far and waits for it, so that work
    submitted by someone else afterwards sees it. */
 void vkgl_flush_pending(void);
+
+/* MARK: - Drawing into a texture from outside (Skia) */
+
+/* Gets texture `name` ready for someone else to draw into its image on the
+   same queue, and fills `out` with that image:
+
+     - a texture with no image yet gets one, `width` x `height`;
+     - a mipmapped one gets an image of one level, which is what Skia
+       wraps (vkgl_texture_draw_end makes the mipmaps again when asked);
+     - everything recorded so far is submitted, as vkgl_flush_pending does.
+
+   0 when there is no such texture or no storage for it. */
+int vkgl_texture_draw_begin(uint32_t name, int width, int height, vkgl_texture_info *out);
+
+/* The drawing is submitted and left the image in `layout`. With `mipmaps`,
+   the image gets its full mipmap chain, made from what was drawn. */
+void vkgl_texture_draw_end(uint32_t name, uint32_t layout, int mipmaps);
+
+/* What draws into the texture's image from outside (a Skia surface), kept
+   with the image: `release(drawer)` is called before the image is destroyed
+   or replaced. NULL when the image has none. */
+void *vkgl_texture_drawer(uint32_t name);
+void vkgl_texture_set_drawer(uint32_t name, void *drawer, void (*release)(void *));
+
+/* `callback` is called once, before the device and everything on it is
+   destroyed: whoever shares the device lets go of it there. */
+void vkgl_at_shutdown(void (*callback)(void));
 
 #ifdef __cplusplus
 }

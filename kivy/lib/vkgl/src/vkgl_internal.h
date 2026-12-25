@@ -613,6 +613,10 @@ struct Context {
     void texParameter(GLenum target, GLenum pname, GLint value);
     bool getTexParameter(GLenum target, GLenum pname, GLint *out);
     void generateMipmap(GLenum target);
+    void generateMipmapOf(Texture &texture);
+    /* vkgl_texture_draw_begin / _end. */
+    Image *beginExternalDraw(GLuint name, int width, int height);
+    void endExternalDraw(GLuint name, VkImageLayout layout, bool mipmaps);
     bool upload(const uint8_t *rgba, Image &image, int level, int x, int y, int width, int height);
     bool unpackRGBA(const void *pixels, int width, int height, GLenum format, GLenum type, std::vector<uint8_t> &out);
     VkSampler samplerFor(const Texture &texture, int levels);

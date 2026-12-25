@@ -143,6 +143,11 @@ void Context::generateMipmap(GLenum target) {
     if (target != GL_TEXTURE_2D) return setError(GL_INVALID_ENUM);
     Texture *texture = boundTexture();
     if (!texture || !texture->image) return setError(GL_INVALID_OPERATION);
+    generateMipmapOf(*texture);
+}
+
+void Context::generateMipmapOf(Texture &owner) {
+    Texture *texture = &owner;
     Image *source = texture->image;
     int levels = 1;
     while ((std::max(source->width, source->height) >> levels) > 0) levels++;
@@ -190,6 +195,37 @@ void Context::generateMipmap(GLenum target) {
     /* The last level is still TRANSFER_DST; bring it level with the rest. */
     levelBarrier(cmd, *image, levels - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+}
+
+/* MARK: - Drawing from outside */
+
+Image *Context::beginExternalDraw(GLuint name, int width, int height) {
+    auto found = textures.find(name);
+    if (found == textures.end()) return nullptr;
+    Texture &texture = *found->second;
+    if (!texture.image || texture.image->levels != 1) {
+        if (texture.image) {
+            width = texture.image->width;
+            height = texture.image->height;
+        }
+        if (width <= 0 || height <= 0 || width > kMaxTextureSize || height > kMaxTextureSize) return nullptr;
+        Image *image = Image::create(device, width, height, kColorFormat, 1, kColorUsage, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!image) return nullptr;
+        retireImage(texture.image);
+        texture.image = image;
+    }
+    /* What was recorded so far (an upload into this texture, a pass that
+       renders into it) is on the queue ahead of what comes from outside. */
+    frame.submit();
+    return texture.image;
+}
+
+void Context::endExternalDraw(GLuint name, VkImageLayout layout, bool mipmaps) {
+    auto found = textures.find(name);
+    if (found == textures.end() || !found->second->image) return;
+    Texture &texture = *found->second;
+    texture.image->layout = layout;
+    if (mipmaps) generateMipmapOf(texture);
 }
 
 /* Tightly packed RGBA8 rows into `image`, recorded in the frame. */

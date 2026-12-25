@@ -15,6 +15,7 @@ cdef extern from "kivy_vkgl.h" nogil:
         void *queue
         uint32_t queue_family_index
         uint32_t api_version
+        void *get_instance_proc_addr
         const char *const *instance_extensions
         uint32_t instance_extension_count
         const char *const *device_extensions
@@ -49,3 +50,11 @@ cdef extern from "kivy_vkgl.h" nogil:
     int vkgl_texture_info_get(uint32_t name, vkgl_texture_info *out)
     void vkgl_texture_set_layout(uint32_t name, uint32_t layout)
     void vkgl_flush_pending()
+
+    int vkgl_texture_draw_begin(
+        uint32_t name, int width, int height, vkgl_texture_info *out)
+    void vkgl_texture_draw_end(uint32_t name, uint32_t layout, int mipmaps)
+    void *vkgl_texture_drawer(uint32_t name)
+    void vkgl_texture_set_drawer(
+        uint32_t name, void *drawer, void (*release)(void *) noexcept nogil)
+    void vkgl_at_shutdown(void (*callback)() noexcept nogil)

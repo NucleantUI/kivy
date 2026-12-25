@@ -42,8 +42,8 @@ cdef class Texture:
     cpdef bind(self)
 
 cdef class TextureRegion(Texture):
-    cdef int x
-    cdef int y
-    cdef Texture owner
+    cdef readonly int x
+    cdef readonly int y
+    cdef readonly Texture owner
     cdef void reload(self)
     cpdef bind(self)

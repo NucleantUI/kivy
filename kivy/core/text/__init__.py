@@ -138,7 +138,7 @@ from kivy.graphics.texture import Texture
 from kivy.core import core_register_libs, get_provider_modules, make_provider_tuple
 from kivy.core.text.text_layout import layout_text, LayoutWord
 from kivy.resources import resource_find, resource_add_path
-from kivy.setupconfig import USE_SDL3, USE_PANGOFT2
+from kivy.setupconfig import USE_SDL3, USE_PANGOFT2, USE_SKIA
 from kivy.logger import Logger
 
 
@@ -1215,6 +1215,9 @@ class FontContextManagerBase(object):
 # Build platform-specific list from registry
 all_providers = get_provider_modules('text')
 label_libs = []
+
+if USE_SKIA:
+    label_libs.append(make_provider_tuple('skia', all_providers))
 
 if USE_PANGOFT2:
     label_libs.append(make_provider_tuple('pango', all_providers))

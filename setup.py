@@ -333,6 +333,7 @@ c_options['use_mediafoundation'] = platform == 'win32'
 c_options['use_osx_frameworks'] = platform == 'darwin'
 c_options['use_angle_gl_backend'] = platform in {'darwin', 'ios'}
 c_options['use_vulkan'] = None
+c_options['use_skia'] = None
 c_options['debug_gl'] = False
 
 # now check if environ is changing the default values
@@ -928,6 +929,74 @@ def determine_vulkan_flags():
     if row.get('rpath'):
         flags['extra_link_args'].append(row['rpath'].format(lib_dir))
     return flags
+
+
+# What the Skia providers (kivy/lib/skia) link on each platform, beside the
+# library tools/build_skia_dependencies.py puts under $KIVY_DEPS_ROOT/dist.
+# A platform without a row has no Skia providers yet.
+SKIA_PLATFORMS = {
+    'darwin': {
+        'library': 'libskia.a',
+        # Skia sets its own oldest macOS (11); the extension that holds it
+        # cannot claim an older one.
+        'extra_compile_args': ['-mmacosx-version-min=11.0'],
+        # What Skia's own fonts and image code call on Apple's platforms.
+        'extra_link_args': [
+            '-mmacosx-version-min=11.0',
+            '-framework', 'CoreFoundation',
+            '-framework', 'CoreGraphics',
+            '-framework', 'CoreText',
+            '-framework', 'ImageIO'],
+    },
+}
+
+
+def determine_skia_flags():
+    """Compiler / linker flags for ``kivy.lib.skia``: Skia itself, static,
+    with the defines it was built with (its classes are laid out by them).
+
+    Looked up in ``KIVY_SKIA_INCLUDE_DIR`` / ``KIVY_SKIA_LIB_DIR``, else in
+    ``$KIVY_DEPS_ROOT/dist/include/skia`` and ``$KIVY_DEPS_ROOT/dist/lib``
+    (``tools/build_skia_dependencies.py`` fills those).
+
+    Returns ``None`` when the platform has no row or the files are not
+    there.
+    """
+    row = SKIA_PLATFORMS.get(platform)
+    if row is None:
+        return None
+
+    default_include_dir = ""
+    default_lib_dir = ""
+    if KIVY_DEPS_ROOT:
+        default_include_dir = join(KIVY_DEPS_ROOT, "dist", "include", "skia")
+        default_lib_dir = join(KIVY_DEPS_ROOT, "dist", "lib")
+
+    include_dir = environ.get("KIVY_SKIA_INCLUDE_DIR", default_include_dir)
+    lib_dir = environ.get("KIVY_SKIA_LIB_DIR", default_lib_dir)
+    if not include_dir or not lib_dir:
+        return None
+
+    library = join(os.path.abspath(lib_dir), row['library'])
+    defines = os.path.splitext(library)[0] + '.defines'
+    needed = [
+        join(include_dir, "include", "core", "SkCanvas.h"), library, defines]
+    if not all(map(exists, needed)):
+        return None
+
+    with open(defines) as fd:
+        define_macros = [
+            tuple(line.split('=', 1)) if '=' in line else (line, None)
+            for line in map(str.strip, fd) if line]
+    return {
+        'include_dirs': [os.path.abspath(include_dir)],
+        # Named by its path: static, and nothing else may be picked.
+        'extra_objects': [library],
+        'define_macros': define_macros,
+        'extra_compile_args': ['-std=c++17'] + list(
+            row.get('extra_compile_args', [])),
+        'extra_link_args': list(row.get('extra_link_args', [])),
+    }
 
 
 def determine_thorvg_flags():
@@ -1711,6 +1780,33 @@ if c_options['use_vulkan']:
                 'depends': ['core/window/_window_vulkan_implem.h'],
                 'c_depends': [vulkan_window_source],
             })
+
+# Skia providers: text and images drawn by Skia into the textures of the
+# Vulkan backend, whose device Skia shares. Built when Skia is found, or
+# when USE_SKIA=1 asks for it.
+skia_flags = None
+if c_options['use_skia'] in (None, True):
+    if c_options['use_vulkan']:
+        skia_flags = determine_skia_flags()
+    if skia_flags is None and c_options['use_skia']:
+        raise Exception(
+            'USE_SKIA=1 needs the Vulkan backend (USE_VULKAN) and Skia. Run '
+            'tools/build_skia_dependencies.py and set KIVY_DEPS_ROOT, or '
+            'set KIVY_SKIA_INCLUDE_DIR / KIVY_SKIA_LIB_DIR.')
+    c_options['use_skia'] = skia_flags is not None
+
+if c_options['use_skia']:
+    sources['lib/skia/_skia.pyx'] = merge(
+        base_flags, skia_flags, {
+            'language': 'c++',
+            # The Vulkan headers Skia's own include.
+            'include_dirs': vulkan_flags['include_dirs'][:1],
+            'depends': [
+                'graphics/vulkan_backend/vulkan_context.pxd',
+                'lib/skia/skia_implem.h',
+            ],
+            'c_depends': ['lib/skia/skia_implem.cpp'],
+        })
 
 if c_options['use_rpi_vidcore_lite']:
 
