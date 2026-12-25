@@ -1,3 +1,5 @@
+from os import environ
+
 from libc.stdint cimport uintptr_t, uint32_t
 from kivy.graphics.vulkan_backend cimport vkgl
 
@@ -11,7 +13,8 @@ def init():
     global _initialized
     if _initialized:
         return
-    if not vkgl.vkgl_init():
+    cdef bytes driver = environ.get('KIVY_VULKAN_DRIVER', '').encode('utf-8')
+    if not vkgl.vkgl_init(driver):
         raise RuntimeError(
             'Vulkan: could not initialize: {}'.format(
                 vkgl.vkgl_last_error().decode('utf-8', 'replace')))

@@ -849,14 +849,15 @@ def determine_angle_flags():
 # dependencies script.
 VULKAN_PLATFORMS = {
     'darwin': {
-        # MoltenVK is linked directly: it exports the vk* symbols itself,
-        # there is no Vulkan loader on Apple platforms. objc: the
+        # No Vulkan library is linked: the driver is opened when Kivy
+        # starts (MoltenVK, or what KIVY_VULKAN_DRIVER names). objc: the
         # autorelease pools around its calls.
-        'libraries': ['MoltenVK', 'objc'],
+        'libraries': ['objc'],
         # shaderc is static, and named by its path: -l would prefer a dylib
         # of the same name if one ever sat beside it.
         'static_libraries': ['libshaderc_combined.a'],
         'needed': ['libMoltenVK.dylib', 'libshaderc_combined.a'],
+        # Where the drivers are looked for.
         'rpath': '-Wl,-rpath,{}',
         'platform_source': 'vkgl_platform_apple.cpp',
         # The native window (core/window/_window_vulkan.pyx): the file that
@@ -879,8 +880,10 @@ def determine_vulkan_flags():
     (``kivy.graphics.vulkan_backend``): the GLES2-on-Vulkan layer in
     ``kivy/lib/vkgl`` and what it links, which is
 
-    * the Vulkan headers,
-    * a Vulkan library (MoltenVK on Apple, the Khronos loader elsewhere),
+    * the Vulkan headers and volk, which fills the Vulkan functions from
+      the driver opened when Kivy starts,
+    * a Vulkan driver to open (MoltenVK on Apple, the Khronos loader
+      elsewhere): present, not linked,
     * shaderc, to compile Kivy's GLSL to SPIR-V.
 
     Which files those are on this platform is in ``VULKAN_PLATFORMS``. They
@@ -908,6 +911,7 @@ def determine_vulkan_flags():
 
     needed = [
         join(include_dir, "vulkan", "vulkan.h"),
+        join(include_dir, "volk", "volk.h"),
         join(include_dir, "shaderc", "shaderc.h"),
     ] + [join(lib_dir, name) for name in row['needed']]
     if not all(map(exists, needed)):

@@ -30,7 +30,7 @@ cdef extern from "kivy_vkgl.h" nogil:
         int32_t height
         int32_t levels
 
-    int vkgl_init()
+    int vkgl_init(const char *driver)
     void vkgl_shutdown()
     const char *vkgl_last_error()
     const char *vkgl_device_name()

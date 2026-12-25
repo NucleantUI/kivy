@@ -1,20 +1,18 @@
 /*
  * vkgl_platform_apple.cpp - macOS and iOS (see vkgl_platform.h).
  *
- * Vulkan is MoltenVK, linked directly: it exports the vk* functions itself,
- * there is no Vulkan loader on Apple platforms. A window's surface is made
- * on its CAMetalLayer.
+ * Vulkan is MoltenVK unless another driver is asked for; Apple's platforms
+ * have no Vulkan loader, so the driver's library is opened here. A window's
+ * surface is made on its CAMetalLayer.
  *
  * Plain C++: the two things needed from Objective-C are runtime functions.
  */
 
-#ifndef VK_USE_PLATFORM_METAL_EXT
-#define VK_USE_PLATFORM_METAL_EXT 1
-#endif
-
 #include "vkgl_platform.h"
 
 #include <cstdlib>
+
+#include <dlfcn.h>
 
 extern "C" {
 void *objc_autoreleasePoolPush(void);
@@ -23,6 +21,28 @@ void objc_autoreleasePoolPop(void *);
 
 namespace vkgl {
 namespace platform {
+
+PFN_vkGetInstanceProcAddr loadDriver(const std::string &driver, std::string &error) {
+    /* By name, a driver is looked for where this extension's run paths
+       say: beside the other libraries Kivy was built against. */
+    std::string path = driver;
+    if (driver.empty()) path = "@rpath/libMoltenVK.dylib";
+    else if (driver == "swiftshader") path = "@rpath/libvk_swiftshader.dylib";
+
+    void *library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        const char *reason = dlerror();
+        error = "the Vulkan driver could not be opened: " + std::string(reason ? reason : path.c_str());
+        return nullptr;
+    }
+    void *entry = dlsym(library, "vkGetInstanceProcAddr");
+    if (!entry) {
+        error = "not a Vulkan driver (no vkGetInstanceProcAddr): " + path;
+        dlclose(library);
+        return nullptr;
+    }
+    return reinterpret_cast<PFN_vkGetInstanceProcAddr>(entry);
+}
 
 const char *surfaceExtension() { return "VK_EXT_metal_surface"; }
 

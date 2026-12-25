@@ -6,6 +6,8 @@
  * platform's Vulkan comes from vkgl_platform.h.
  */
 
+/* The vk* pointers themselves are in this file. */
+#define VOLK_IMPLEMENTATION
 #include "vkgl_internal.h"
 
 #include <algorithm>
@@ -33,8 +35,18 @@ static bool contains(const std::vector<VkExtensionProperties> &available, const 
     return false;
 }
 
-bool Device::create(std::string &error) {
+bool Device::create(const std::string &driver, std::string &error) {
     platform::Scope scope;
+
+    /* The driver: what an instance can be asked from it, then (below) what
+       the instance and the device give. */
+    PFN_vkGetInstanceProcAddr entry = platform::loadDriver(driver, error);
+    if (!entry) return false;
+    volkInitializeCustom(entry);
+    if (!vkCreateInstance || !vkEnumerateInstanceExtensionProperties) {
+        error = "the Vulkan driver creates no instance";
+        return false;
+    }
 
     /* Instance. */
     uint32_t count = 0;
@@ -88,6 +100,7 @@ bool Device::create(std::string &error) {
         error = "vkCreateInstance failed (" + std::to_string((int)result) + ")";
         return false;
     }
+    volkLoadInstance(instance);
 
     /* Physical device: the first one with a graphics queue. */
     count = 0;
@@ -150,6 +163,9 @@ bool Device::create(std::string &error) {
         error = "vkCreateDevice failed (" + std::to_string((int)result) + ")";
         return false;
     }
+    /* The device's own functions, in place of the instance's that find the
+       device at each call. */
+    volkLoadDevice(device);
     vkGetDeviceQueue(device, queueFamilyIndex, 0, &queue);
 
     VkCommandPoolCreateInfo poolInfo{};

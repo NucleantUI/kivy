@@ -10,18 +10,22 @@
 # process to use this backend, as only one GL backend can be loaded::
 #
 #     KIVY_GL_BACKEND=vulkan pytest kivy/tests/test_vulkan_gl.py
+#
+# Where there is no GPU the device is SwiftShader, Vulkan on the CPU
+# (``tools/build_vulkan_dependencies.py --only swiftshader`` builds it)::
+#
+#     KIVY_GL_BACKEND=vulkan KIVY_VULKAN_DRIVER=swiftshader pytest kivy/tests
 
 import os
 import struct
+import subprocess
+import sys
 
 import pytest
 
-vulkan_context = pytest.importorskip(
-    'kivy.graphics.vulkan_backend.vulkan_context')
-
-from kivy.graphics import opengl as gl  # noqa: E402
-from kivy.graphics.cgl import (  # noqa: E402
-    cgl_get_initialized_backend_name, cgl_init)
+from kivy.graphics import opengl as gl
+from kivy.graphics.cgl import cgl_get_initialized_backend_name, cgl_init
+from kivy.graphics.vulkan_backend import vulkan_context
 
 # Constants kivy.graphics.opengl doesn't export.
 GL_BGRA = 0x80E1
@@ -221,15 +225,10 @@ class KivyLikeClient:
 
 @pytest.fixture(scope='module', autouse=True)
 def vulkan_backend():
-    name = cgl_get_initialized_backend_name()
-    if name is None:
+    if cgl_get_initialized_backend_name() is None:
         os.environ['KIVY_GL_BACKEND'] = 'vulkan'
-        try:
-            cgl_init()
-        except RuntimeError as error:
-            pytest.skip('no usable Vulkan device: {}'.format(error))
-    elif name != 'vulkan':
-        pytest.skip('the "{}" GL backend is already loaded'.format(name))
+        cgl_init()
+    assert cgl_get_initialized_backend_name() == 'vulkan'
 
 
 @pytest.fixture
@@ -237,6 +236,38 @@ def kivy():
     client = KivyLikeClient()
     yield client
     client.close()
+
+
+def test_the_driver_asked_for_is_the_one_that_draws():
+    driver = os.environ.get('KIVY_VULKAN_DRIVER', '')
+    name = vulkan_context.device_name()
+    assert name
+    if driver in ('', 'swiftshader'):
+        assert ('SwiftShader' in name) == (driver == 'swiftshader'), name
+
+
+@pytest.mark.parametrize('driver, reason', [
+    ('/no/such/driver', 'the Vulkan driver could not be opened'),
+    # A library, and not a Vulkan driver.
+    (vulkan_context.__file__, 'not a Vulkan driver'),
+])
+def test_a_driver_that_cannot_be_used_is_an_error(driver, reason):
+    # The driver is the process's: asked for in one of its own. No other
+    # driver is tried in its place.
+    code = (
+        'from kivy.graphics.vulkan_backend import vulkan_context\n'
+        'try:\n'
+        '    vulkan_context.init()\n'
+        'except RuntimeError as error:\n'
+        '    print("refused:", error)\n'
+        'else:\n'
+        '    print("drawing with", vulkan_context.device_name())\n')
+    result = subprocess.run(
+        [sys.executable, '-c', code], capture_output=True, text=True,
+        env=dict(os.environ, KIVY_VULKAN_DRIVER=driver,
+                 KIVY_NO_ARGS='1', KIVY_NO_CONSOLELOG='1'))
+    assert 'refused: Vulkan: could not initialize: ' + reason \
+        in result.stdout, result.stdout + result.stderr
 
 
 def test_clear_fills_framebuffer_zero(kivy):

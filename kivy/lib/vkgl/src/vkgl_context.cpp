@@ -15,8 +15,8 @@ namespace vkgl {
 
 Context *g_context = nullptr;
 
-bool Context::create(std::string &message) {
-    if (!device.create(message)) return false;
+bool Context::create(const std::string &driver, std::string &message) {
+    if (!device.create(driver, message)) return false;
     if (!frame.create(device, message)) return false;
     shaderCompiler = shaderc_compiler_initialize();
     if (!shaderCompiler) {

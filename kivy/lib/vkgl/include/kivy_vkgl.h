@@ -32,10 +32,18 @@ extern "C" {
 
 /* MARK: - Context */
 
-/* Creates the Vulkan instance, the device and the GL context. Safe to call
-   again: later calls return what the first one did. 1 on success; on failure
-   0, and vkgl_last_error() says why. */
-int vkgl_init(void);
+/* Creates the Vulkan instance, the device and the GL context, on the
+   Vulkan driver `driver` names:
+
+     NULL or ""      the platform's own (MoltenVK on macOS and iOS)
+     "swiftshader"   SwiftShader: Vulkan on the CPU, where there is no GPU
+     anything else   the path of a Vulkan library
+
+   No Vulkan library is linked: the driver is opened here, and it is the
+   only one the process uses. Safe to call again: later calls return what
+   the first one did, whatever they name. 1 on success; on failure 0, and
+   vkgl_last_error() says why. */
+int vkgl_init(const char *driver);
 
 /* Destroys everything vkgl_init and the surfaces made. */
 void vkgl_shutdown(void);
@@ -43,7 +51,8 @@ void vkgl_shutdown(void);
 /* The reason the last vkgl_init or surface call failed. Never NULL. */
 const char *vkgl_last_error(void);
 
-/* The GPU's name; "" before vkgl_init. */
+/* The name of the device the driver draws with (the GPU's, or
+   SwiftShader's); "" before vkgl_init. */
 const char *vkgl_device_name(void);
 
 /* The GLES2 function called `name` ("glClear"), or NULL. */
@@ -103,8 +112,8 @@ typedef struct vkgl_handles {
     void *queue;
     uint32_t queue_family_index;
     uint32_t api_version;
-    /* vkGetInstanceProcAddr of the Vulkan library in use, so that whoever
-       shares the device needs to link none itself. */
+    /* vkGetInstanceProcAddr of the driver in use: whoever shares the
+       device asks its functions from it too, and links no Vulkan library. */
     void *get_instance_proc_addr;
     const char *const *instance_extensions;
     uint32_t instance_extension_count;

@@ -5,7 +5,8 @@ Vulkan context
 The Vulkan device Kivy's GL calls run on, and the surfaces they draw into.
 
 The implementation is C++ (``kivy/lib/vkgl``), compiled into this extension.
-:func:`init` creates the instance and the device once per process. A
+No Vulkan library is linked: :func:`init` opens a Vulkan driver and
+creates the instance and the device on it, once per process. A
 :class:`VulkanSurface` is what OpenGL calls framebuffer 0: made on a window's
 native handle (its ``CAMetalLayer`` on macOS and iOS) it presents to that
 window, made without one it is an offscreen surface (what the tests use).
@@ -20,7 +21,17 @@ def init():
     '''Create the Vulkan instance, device and GL context. Does nothing when
     called again.
 
-    :raises: `RuntimeError` when no usable Vulkan device is found.
+    The environment variable ``KIVY_VULKAN_DRIVER`` names the Vulkan driver
+    to draw with:
+
+    * not set: the platform's own (MoltenVK on macOS and iOS);
+    * ``swiftshader``: SwiftShader, Vulkan on the CPU, for a machine with no
+      GPU (``tools/build_vulkan_dependencies.py --only swiftshader`` builds
+      it);
+    * anything else: the path of a Vulkan library.
+
+    :raises: `RuntimeError` when the driver cannot be opened or has no
+        usable device.
     '''
 
 
@@ -32,7 +43,8 @@ def shutdown():
 
 
 def device_name():
-    '''The name of the GPU, or an empty string before :func:`init`.'''
+    '''The name of the device the driver draws with (the GPU's, or
+    SwiftShader's), or an empty string before :func:`init`.'''
 
 
 class VulkanSurface:

@@ -828,14 +828,14 @@ static void vk_glReadPixels(
 
 extern "C" {
 
-int vkgl_init(void) {
+int vkgl_init(const char *driver) {
     static bool attempted = false;
     static bool succeeded = false;
     if (attempted) return succeeded && g_context ? 1 : 0;
     attempted = true;
     Context *context = new Context();
     std::string message;
-    if (!context->create(message)) {
+    if (!context->create(driver ? driver : "", message)) {
         setLastError(message);
         context->destroy();
         delete context;

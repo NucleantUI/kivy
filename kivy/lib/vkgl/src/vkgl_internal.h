@@ -28,9 +28,8 @@
 #ifndef VKGL_INTERNAL_H
 #define VKGL_INTERNAL_H
 
-#include <vulkan/vulkan.h>
-
-/* The only platform-specific part of the library. */
+/* The only platform-specific part of the library; Vulkan itself comes
+   through it. */
 #include "vkgl_platform.h"
 
 /* Kivy's own GL types and constants (kivy/include). */
@@ -146,7 +145,8 @@ struct Device {
     std::vector<const char *> instanceExtensionPointers;
     std::vector<const char *> deviceExtensionPointers;
 
-    bool create(std::string &error);
+    /* `driver`: see platform::loadDriver. */
+    bool create(const std::string &driver, std::string &error);
     void destroy();
 
     /* VK_NULL_HANDLE when nothing fits. */
@@ -573,7 +573,7 @@ struct Context {
     void *shaderCompiler = nullptr;
     std::string shaderError;
 
-    bool create(std::string &error);
+    bool create(const std::string &driver, std::string &error);
     void destroy();
 
     void setError(GLenum code) {
