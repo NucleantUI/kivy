@@ -613,16 +613,17 @@ class ClockBaseBehavior(object):
     _async_wait_for = None
 
     frame_source = None
-    '''What paces the frames in place of the sleep towards ``maxfps``, when
-    set: a window that is told each refresh of its display sets it. An object
-    with:
+    '''What paces the frames, when set: the display. A window that is told
+    each refresh of its display sets it, and the clock then never sleeps
+    towards ``maxfps``: every frame starts at a refresh. An object with:
 
-    - ``active``: whether refreshes are coming. While they are not (the
-      window is hidden, say) the clock sleeps as it does with no source.
+    - ``active``: whether a display is there to wait for: a window that
+      follows one exists. It does not depend on the window being shown.
     - ``wait_frame(timeout)``: waits for the next refresh and returns
       ``(timestamp, period)``, both in seconds: when the frame now to be made
       is shown, on a clock of the display's own, and the time from one
-      refresh to the next. ``None`` if none came within `timeout` seconds.
+      refresh to the next. ``None`` if none came within `timeout` seconds
+      (the display sleeps).
 
     ``dt`` is then the time between the two frames on the display. ``maxfps``
     stays a limit: lower than the display's rate, refreshes are skipped.
@@ -632,7 +633,8 @@ class ClockBaseBehavior(object):
 
     FRAME_SOURCE_TIMEOUT = 0.25
     '''How long, in seconds, a refresh of :attr:`frame_source` is waited
-    for before the frame is made without one.
+    for. A display that sleeps refreshes nothing: a frame is then made each
+    time this has passed, so that what is scheduled goes on.
     '''
 
     _frame_timestamp = None
@@ -707,9 +709,7 @@ class ClockBaseBehavior(object):
         '''
         source = self.frame_source
         if source is not None and source.active:
-            current = self._idle_frame_source(source)
-            if current is not None:
-                return current
+            return self._idle_frame_source(source)
         self._frame_timestamp = None
 
         fps = self._max_fps
@@ -727,14 +727,18 @@ class ClockBaseBehavior(object):
         return current
 
     def _idle_frame_source(self, source):
-        # The display paces the frames: wait for its next refresh. Returns
-        # None when none came; the sleep then paces this frame.
+        # The display paces the frames: wait for its next refresh. Nothing
+        # sleeps here; the wait is the source's.
         fps = self._max_fps
         last = self._frame_timestamp
+        timestamp = None
         while True:
             frame = source.wait_frame(self.FRAME_SOURCE_TIMEOUT)
             if frame is None:
-                return None
+                # The display refreshes nothing: this frame has no refresh
+                # of its own.
+                timestamp = None
+                break
             timestamp, period = frame
             # maxfps is below the display's rate: let refreshes go by.
             if fps > 0 and last is not None and \
@@ -748,7 +752,8 @@ class ClockBaseBehavior(object):
         # animation has to advance by. Our own when the two do not belong
         # together: the first frame, or after a pause.
         dt = measured
-        if last is not None and timestamp > last and \
+        if last is not None and timestamp is not None and \
+                timestamp > last and \
                 abs(timestamp - last - measured) <= 2 * period:
             dt = timestamp - last
         self._frame_timestamp = timestamp

@@ -281,9 +281,12 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 @property(nonatomic) BOOL blocksScreensaver;
 @property(nonatomic) NSSize reportedSize;
 @property(nonatomic) BOOL testLiveResize;
-/* The display's refreshes as frames. The link is a CADisplayLink; it keeps
-   this object alive until it is invalidated. */
+/* The display's refreshes as frames. The link is the CADisplayLink of the
+   screen the window is on (linkedScreen); it keeps this object alive until
+   it is invalidated. */
+@property(nonatomic) BOOL frameSync;
 @property(nonatomic, strong) id displayLink;
+@property(nonatomic, strong) NSScreen *linkedScreen;
 @property(nonatomic) kvw_frame_callback frameCallback;
 @property(nonatomic) void *frameUserdata;
 @property(nonatomic) BOOL testTicks;
@@ -296,6 +299,7 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 - (void)setContentSizeKeepingTopLeft:(NSSize)size;
 - (void)testLiveResizeTo:(NSSize)size;
 - (BOOL)ticks;
+- (void)followScreen;
 - (void)refreshed:(kvw_frame)frame;
 @end
 
@@ -305,6 +309,9 @@ enum { KVW_SUBTYPE_TEST_LIVE_RESIZE = 0x4b56, KVW_SUBTYPE_WAKE = 0x4b57 };
 /* The last refresh of a display, until kvw_wait_frame() has given it. */
 static kvw_frame g_frame;
 static BOOL g_frame_ticked = NO;
+/* The refresh a frame was last made for: two windows on one display are told
+   each of its refreshes twice. */
+static double g_frame_taken = 0;
 /* kvw_wait_frame() is waiting in the system's queue. */
 static BOOL g_waiting_frame = NO;
 /* An event is being handled: a loop of the system's own may be running. */
@@ -595,12 +602,38 @@ static int kvw_button(NSEvent *event) {
     [self.window setFrame:[self.window frameRectForContentRect:content] display:YES];
 }
 
-/* Whether refreshes are coming for this window. */
+/* Whether the refreshes of a display are this window's frames: those of the
+   screen it is on, whether the window is shown, hidden or covered. */
 - (BOOL)ticks {
-    if (self.testTicks) return YES;
-    if (!self.displayLink) return NO;
-    NSWindow *window = self.window;
-    return window.isVisible && !window.isMiniaturized && (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    return self.testTicks || self.displayLink != nil;
+}
+
+/* Takes the refreshes of the screen the window is on now (the main one's
+   while it is on none). The screen's link and not the view's: a view's stops
+   while its window is hidden or covered, and the display is what clocks
+   Kivy whatever the window shows. */
+- (void)followScreen {
+    if (@available(macOS 14.0, *)) {
+        NSScreen *screen = nil;
+        if (self.frameSync) screen = self.window.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+        if (screen == self.linkedScreen && (self.displayLink != nil) == (screen != nil)) return;
+        [(CADisplayLink *)self.displayLink invalidate];
+        self.displayLink = nil;
+        self.linkedScreen = screen;
+        if (!screen) return;
+        CADisplayLink *link = [screen displayLinkWithTarget:self selector:@selector(displayLinkFired:)];
+        /* A test makes up the refreshes itself. */
+        link.paused = self.testTicks;
+        /* The common modes: also while the system tracks the mouse. */
+        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        self.displayLink = link;
+    }
+}
+
+/* Displays were added, removed or set up differently. */
+- (void)screensChanged:(NSNotification *)notification {
+    self.linkedScreen = nil;
+    [self followScreen];
 }
 
 - (void)displayLinkFired:(CADisplayLink *)link API_AVAILABLE(macos(14.0)) {
@@ -608,6 +641,9 @@ static int kvw_button(NSEvent *event) {
     frame.timestamp = link.targetTimestamp;
     frame.period = link.targetTimestamp - link.timestamp;
     if (frame.period <= 0) frame.period = link.duration;
+    /* Told already, by another window on the same display. */
+    double told = g_frame_ticked ? g_frame.timestamp : g_frame_taken;
+    if (frame.timestamp <= told + frame.period / 4) return;
     [self refreshed:frame];
 }
 
@@ -619,6 +655,7 @@ static int kvw_button(NSEvent *event) {
         if (self.frameCallback && !g_in_frame_callback) {
             g_in_frame_callback = YES;
             g_frame_ticked = NO;
+            g_frame_taken = frame.timestamp;
             self.frameCallback((__bridge kvw_window *)self, &frame, self.frameUserdata);
             g_in_frame_callback = NO;
         }
@@ -707,6 +744,7 @@ static int kvw_button(NSEvent *event) {
     NSUInteger index = self.window.screen ? [NSScreen.screens indexOfObject:self.window.screen] : 0;
     kvw_push_size(self.queue, KVW_EVENT_WINDOW_DISPLAY_CHANGED, index == NSNotFound ? 0 : (int)index, 0);
     [self backingChanged];
+    [self followScreen];
 }
 
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification {
@@ -868,6 +906,7 @@ int kvw_wait_frame(double timeout, kvw_frame *frame) {
     }
     if (!g_frame_ticked) return 0;
     g_frame_ticked = NO;
+    g_frame_taken = g_frame.timestamp;
     if (frame) *frame = g_frame;
     return 1;
 }
@@ -1026,19 +1065,43 @@ void kvw_window_set_resize_callback(kvw_window *window, kvw_resize_callback call
     state.resizeUserdata = userdata;
 }
 
+/* A window clocked by its display is at work at every refresh, shown or
+   not, and says so. Without it the system stretches the waits of a process
+   that has had no window on screen for a while (App Nap): a wait of a few
+   milliseconds for the layer's next drawable then takes seconds. */
+static id g_frame_activity = nil;
+
+static void kvw_update_frame_activity(void) {
+    BOOL clocked = NO;
+    for (KVWWindowState *state in kvw_windows()) clocked = clocked || state.frameSync;
+    if (clocked && !g_frame_activity) {
+        g_frame_activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"Kivy draws a frame at each refresh of the display"];
+    } else if (!clocked && g_frame_activity) {
+        [NSProcessInfo.processInfo endActivity:g_frame_activity];
+        g_frame_activity = nil;
+    }
+}
+
 int kvw_window_set_frame_sync(kvw_window *window, int enabled) {
     KVWWindowState *state = kvw_state(window);
     if (@available(macOS 14.0, *)) {
-        if (enabled && !state.displayLink) {
-            /* The view's own: it follows the window to another display. */
-            CADisplayLink *link = [state.view displayLinkWithTarget:state selector:@selector(displayLinkFired:)];
-            /* The common modes: also while the system tracks the mouse. */
-            [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-            state.displayLink = link;
-        } else if (!enabled && state.displayLink) {
-            [(CADisplayLink *)state.displayLink invalidate];
-            state.displayLink = nil;
+        BOOL wanted = enabled != 0;
+        if (wanted != state.frameSync) {
+            state.frameSync = wanted;
+            kvw_update_frame_activity();
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            if (wanted) {
+                [center addObserver:state
+                           selector:@selector(screensChanged:)
+                               name:NSApplicationDidChangeScreenParametersNotification
+                             object:nil];
+            } else {
+                [center removeObserver:state name:NSApplicationDidChangeScreenParametersNotification object:nil];
+            }
         }
+        [state followScreen];
         return 1;
     }
     return 0;
@@ -1355,7 +1418,12 @@ int kvw_window_test_event(kvw_window *window, const char *kind, double x, double
         }
 
         if (!strcmp(kind, "framesync")) {
+            /* The display's own refreshes stop: the test's are the only
+               ones. */
             state.testTicks = a != 0;
+            if (@available(macOS 14.0, *)) ((CADisplayLink *)state.displayLink).paused = state.testTicks;
+            g_frame_ticked = NO;
+            g_frame_taken = 0;
             return 1;
         }
 

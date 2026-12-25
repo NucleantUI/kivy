@@ -26,10 +26,10 @@ __all__ = ('_WindowVulkanStorage', 'frame_sync_active', 'wait_frame',
 
 
 def frame_sync_active():
-    '''Whether refreshes of a display are coming: a window with
-    :attr:`_WindowVulkanStorage.frame_sync` is shown by one (not hidden,
-    minimized or covered). While it is not, :func:`wait_frame` has nothing
-    to wait for.
+    '''Whether there is a display to wait for: a window with
+    :attr:`_WindowVulkanStorage.frame_sync` exists. The window does not have
+    to be shown: hidden, minimized or covered, it is still on a display, and
+    that display's refreshes are its frames.
     '''
 
 
@@ -40,7 +40,7 @@ def wait_frame(timeout: float):
     Returns ``(timestamp, period)``, in seconds: when the frame now to be
     drawn reaches the display, on a clock of the display's own, and the time
     from one refresh to the next. ``None`` when no refresh came within
-    `timeout` seconds, or none is to come.
+    `timeout` seconds (the display sleeps), or no window follows a display.
 
     It is what :attr:`kivy.clock.ClockBaseBehavior.frame_source` waits on.
     A refresh that comes while the system holds the event loop (a window

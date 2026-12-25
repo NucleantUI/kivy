@@ -653,17 +653,36 @@ def display(native):
     _window_vulkan.wait_frame(0)
 
 
-def test_native_no_refreshes_for_a_window_no_display_shows(native):
+def test_native_display_clocks_the_window_shown_or_not(native):
+    # The window is hidden in a test run. It is still on a display, and that
+    # display's refreshes are its frames: nothing sleeps towards maxfps.
+    from kivy.clock import Clock
     from kivy.core.window import _window_vulkan
-    if not native._win.frame_sync:
+    storage = native._win
+    if not storage.frame_sync:
         pytest.skip('this window is not told the refreshes of its display')
-    assert native._win.get_refresh_rate() >= 0
-    # Hidden (as in the test run) or not, nothing is waited for when no
-    # refresh is to come.
-    if not _window_vulkan.frame_sync_active():
-        start = time.perf_counter()
-        assert _window_vulkan.wait_frame(2) is None
-        assert time.perf_counter() - start < 1
+    assert _window_vulkan.frame_sync_active()
+    assert Clock.frame_source is not None and Clock.frame_source.active
+
+    _window_vulkan.wait_frame(1)        # one that had come already
+    frames = [_window_vulkan.wait_frame(1) for _ in range(4)]
+    if None in frames:
+        pytest.skip('the display refreshes nothing (it sleeps)')
+    rate = storage.get_refresh_rate()
+    for (before, _), (timestamp, period) in zip(frames, frames[1:]):
+        assert timestamp - before == pytest.approx(period, rel=.2)
+        if rate:
+            assert period == pytest.approx(1 / rate, rel=.2)
+
+    slept = []
+    with mock.patch.object(
+            Clock.__class__, 'usleep',
+            lambda self, microseconds: slept.append(microseconds)):
+        Clock.tick()        # the refreshes waited for above went by
+        for _ in range(4):
+            Clock.tick()
+            assert Clock.frametime == pytest.approx(period, rel=.2)
+    assert slept == []
 
 
 def test_native_wait_frame(native, display):
