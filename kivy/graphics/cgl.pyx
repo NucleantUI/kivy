@@ -91,13 +91,19 @@ cpdef cgl_get_backend_name(allowed=[], ignored=[]):
     elif name:
         return name
 
-    for name in ('angle', 'sdl3', 'gl', 'mock'):
+    for name in ('angle', 'sdl3', 'gl', 'vulkan', 'mock'):
         if allowed and name not in allowed:
             continue
         if name in ignored:
             continue
 
-        mod = importlib.import_module("kivy.graphics.cgl_backend.cgl_{}".format(name))
+        try:
+            mod = importlib.import_module("kivy.graphics.cgl_backend.cgl_{}".format(name))
+        except ImportError:
+            # cgl_vulkan only exists in a build with USE_VULKAN.
+            if name != 'vulkan':
+                raise
+            continue
         if mod.is_backend_supported():
             return name
     assert False
@@ -125,7 +131,7 @@ cpdef cgl_init(allowed=[], ignored=[]):
             raise Exception("CGL: ANGLE backend can be used only on Windows")
         backend = "sdl3"
 
-    if cgl_name not in {'angle', 'sdl3', 'angle_sdl3', 'mock', 'gl'}:
+    if cgl_name not in {'angle', 'sdl3', 'angle_sdl3', 'mock', 'gl', 'vulkan'}:
         raise ValueError('{} is not a recognized GL backend'.format(backend))
 
     mod = importlib.import_module("kivy.graphics.cgl_backend.cgl_{}".format(backend))

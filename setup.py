@@ -332,6 +332,7 @@ c_options['use_avfoundation'] = platform in {'darwin', 'ios'}
 c_options['use_mediafoundation'] = platform == 'win32'
 c_options['use_osx_frameworks'] = platform == 'darwin'
 c_options['use_angle_gl_backend'] = platform in {'darwin', 'ios'}
+c_options['use_vulkan'] = None
 c_options['debug_gl'] = False
 
 # now check if environ is changing the default values
@@ -836,6 +837,85 @@ def determine_angle_flags():
     else:
         raise Exception("ANGLE is not supported on this platform")
 
+    return flags
+
+
+# What the Vulkan backend links on each platform, as
+# tools/build_vulkan_dependencies.py lays it out under
+# $KIVY_DEPS_ROOT/dist/lib, and the file of kivy/lib/vkgl that holds the
+# platform's own code (see vkgl_platform.h). A platform without a row has no
+# Vulkan backend yet: it needs this row, that file, and its row in the
+# dependencies script.
+VULKAN_PLATFORMS = {
+    'darwin': {
+        # MoltenVK is linked directly: it exports the vk* symbols itself,
+        # there is no Vulkan loader on Apple platforms. objc: the
+        # autorelease pools around its calls.
+        'libraries': ['MoltenVK', 'objc'],
+        # shaderc is static, and named by its path: -l would prefer a dylib
+        # of the same name if one ever sat beside it.
+        'static_libraries': ['libshaderc_combined.a'],
+        'needed': ['libMoltenVK.dylib', 'libshaderc_combined.a'],
+        'rpath': '-Wl,-rpath,{}',
+        'platform_source': 'vkgl_platform_apple.cpp',
+    },
+}
+
+
+def determine_vulkan_flags():
+    """Compiler / linker flags for the Vulkan backend
+    (``kivy.graphics.vulkan_backend``): the GLES2-on-Vulkan layer in
+    ``kivy/lib/vkgl`` and what it links, which is
+
+    * the Vulkan headers,
+    * a Vulkan library (MoltenVK on Apple, the Khronos loader elsewhere),
+    * shaderc, to compile Kivy's GLSL to SPIR-V.
+
+    Which files those are on this platform is in ``VULKAN_PLATFORMS``. They
+    are looked up in ``KIVY_VULKAN_INCLUDE_DIR`` / ``KIVY_VULKAN_LIB_DIR``,
+    else in ``$KIVY_DEPS_ROOT/dist/{include,lib}``
+    (``tools/build_vulkan_dependencies.py`` fills that).
+
+    Returns ``None`` when the platform has no row or the files are not
+    there.
+    """
+    row = VULKAN_PLATFORMS.get(platform)
+    if row is None:
+        return None
+
+    default_include_dir = ""
+    default_lib_dir = ""
+    if KIVY_DEPS_ROOT:
+        default_include_dir = join(KIVY_DEPS_ROOT, "dist", "include")
+        default_lib_dir = join(KIVY_DEPS_ROOT, "dist", "lib")
+
+    include_dir = environ.get("KIVY_VULKAN_INCLUDE_DIR", default_include_dir)
+    lib_dir = environ.get("KIVY_VULKAN_LIB_DIR", default_lib_dir)
+    if not include_dir or not lib_dir:
+        return None
+
+    needed = [
+        join(include_dir, "vulkan", "vulkan.h"),
+        join(include_dir, "shaderc", "shaderc.h"),
+    ] + [join(lib_dir, name) for name in row['needed']]
+    if not all(map(exists, needed)):
+        return None
+
+    lib_dir = os.path.abspath(lib_dir)
+    flags = {
+        'include_dirs': [
+            os.path.abspath(include_dir),
+            join(src_path, 'kivy', 'lib', 'vkgl', 'include'),
+        ],
+        'library_dirs': [lib_dir],
+        'libraries': list(row['libraries']),
+        'extra_objects': [
+            join(lib_dir, name) for name in row.get('static_libraries', [])],
+        'extra_compile_args': ['-std=c++17'],
+        'extra_link_args': [],
+    }
+    if row.get('rpath'):
+        flags['extra_link_args'].append(row['rpath'].format(lib_dir))
     return flags
 
 
@@ -1565,6 +1645,47 @@ if c_options["use_angle_gl_backend"]:
                 "extra_compile_args": ["-ObjC++"],
             }
         )
+
+# Vulkan backend: Kivy's GLES2 calls on Vulkan (kivy/lib/vkgl), macOS only
+# for now. Built when its dependencies are found, or when USE_VULKAN=1 asks
+# for it.
+vulkan_flags = None
+if c_options['use_vulkan'] in (None, True):
+    vulkan_flags = determine_vulkan_flags()
+    if vulkan_flags is None and c_options['use_vulkan']:
+        raise Exception(
+            'USE_VULKAN=1 but the Vulkan dependencies were not found. Run '
+            'tools/build_vulkan_dependencies.py and set KIVY_DEPS_ROOT, or '
+            'set KIVY_VULKAN_INCLUDE_DIR / KIVY_VULKAN_LIB_DIR.')
+    c_options['use_vulkan'] = vulkan_flags is not None
+
+if c_options['use_vulkan']:
+    vkgl_sources = [
+        'vkgl_api.cpp', 'vkgl_context.cpp', 'vkgl_device.cpp',
+        'vkgl_draw.cpp', 'vkgl_frame.cpp', 'vkgl_glsl.cpp',
+        'vkgl_images.cpp', 'vkgl_programs.cpp', 'vkgl_surface.cpp',
+        # The one file that differs between platforms.
+        VULKAN_PLATFORMS[platform]['platform_source'],
+    ]
+    # The GL implementation is compiled into this one extension; the others
+    # reach it through the cdef functions vulkan_context.pxd declares.
+    sources['graphics/vulkan_backend/vulkan_context.pyx'] = merge(
+        base_flags, vulkan_flags, {
+            'language': 'c++',
+            'depends': [
+                'graphics/vulkan_backend/vulkan_context.pxd',
+                'graphics/vulkan_backend/vkgl.pxd',
+                'lib/vkgl/include/kivy_vkgl.h',
+                'lib/vkgl/src/vkgl_internal.h',
+                'lib/vkgl/src/vkgl_platform.h',
+                'lib/vkgl/src/vkgl_gl_protos.h',
+            ],
+            'c_depends': ['lib/vkgl/src/' + fn for fn in vkgl_sources],
+        })
+    sources['graphics/cgl_backend/cgl_vulkan.pyx'] = merge(
+        base_flags, gl_flags_base, {
+            'depends': ['graphics/vulkan_backend/vulkan_context.pxd'],
+        })
 
 if c_options['use_rpi_vidcore_lite']:
 
