@@ -389,8 +389,13 @@ class DependencyError(Exception):
     pass
 
 
+#: What starts each line printed; build_skia_dependencies.py, which shares
+#: the helpers below, sets its own.
+LOG_NAME = 'vulkan-deps'
+
+
 def log(message):
-    print('[vulkan-deps] {}'.format(message), flush=True)
+    print('[{}] {}'.format(LOG_NAME, message), flush=True)
 
 
 def host_platform():
