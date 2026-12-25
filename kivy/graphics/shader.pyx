@@ -176,6 +176,7 @@ cdef class Shader:
 
     def __init__(self, str vs=None, str fs=None, str source=None):
         self.program = cgl.glCreateProgram()
+        get_context().register_shader(self)
         if source:
             self.source = source
         else:
@@ -215,6 +216,11 @@ cdef class Shader:
         log_gl_error('Shader.use-glUseProgram')
         for k, v in self.uniform_values.items():
             self.upload_uniform(k, v)
+
+    cdef int is_default(self):
+        '''Whether both stages are Kivy's default shader.
+        '''
+        return self._default_vs and self._default_fs
 
     cdef void stop(self):
         '''Stop using the shader.
@@ -660,6 +666,7 @@ cdef class Shader:
             return
         self.vert_src = ""
         self.frag_src = ""
+        self._default_vs = self._default_fs = 0
         glsl_source = "\n"
         Logger.info('Shader: Read <{}>'.format(self._source))
         # utf-8-sig also accepts a byte order mark, which some editors add
@@ -689,6 +696,7 @@ cdef class Shader:
 
     @vs.setter
     def vs(self, object source):
+        self._default_vs = source is None
         if source is None:
             source = default_vs
         source = source.replace('$HEADER$', header_vs)
@@ -706,6 +714,7 @@ cdef class Shader:
 
     @fs.setter
     def fs(self, object source):
+        self._default_fs = source is None
         if source is None:
             source = default_fs
         source = source.replace('$HEADER$', header_fs)

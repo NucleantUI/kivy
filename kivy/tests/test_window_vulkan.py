@@ -590,7 +590,8 @@ def test_clipboard_round_trip(window_vulkan):
     try:
         clipboard = ClipboardVulkan()
         assert clipboard.paste() == ''
-        for text in ('Hello 1', 'kivy 😀 😁 🤣', 'two\nlines\tand é ü 日本語'):
+        for text in ('Hello 1', 'kivy 😀 😁 🤣',
+                     'two\nlines\tand é ü 日本語'):
             clipboard.copy(text)
             assert clipboard.paste() == text
     finally:
