@@ -643,8 +643,7 @@ def display(native):
     # the test makes up the refreshes. Gives the module that waits for them.
     from kivy.core.window import _window_vulkan
     storage = native._win
-    if not storage.frame_sync:
-        pytest.skip('this window is not told the refreshes of its display')
+    assert storage.frame_sync
     if not storage.test_event('framesync', a=1):
         pytest.skip('this platform cannot make up a refresh')
     _window_vulkan.wait_frame(0)
@@ -659,8 +658,7 @@ def test_native_display_clocks_the_window_shown_or_not(native):
     from kivy.clock import Clock
     from kivy.core.window import _window_vulkan
     storage = native._win
-    if not storage.frame_sync:
-        pytest.skip('this window is not told the refreshes of its display')
+    assert storage.frame_sync
     assert _window_vulkan.frame_sync_active()
     assert Clock.frame_source is not None and Clock.frame_source.active
 
@@ -683,6 +681,26 @@ def test_native_display_clocks_the_window_shown_or_not(native):
             Clock.tick()
             assert Clock.frametime == pytest.approx(period, rel=.2)
     assert slept == []
+
+
+def test_native_window_follows_its_display_whatever_vsync_says(native):
+    # `vsync` is about handing a frame over to the display. The refreshes
+    # clock the frames either way.
+    from kivy.config import Config
+    from kivy.core.window._window_vulkan import _WindowVulkanStorage
+    old = Config.get('graphics', 'vsync')
+    Config.set('graphics', 'vsync', '0')
+    second = _WindowVulkanStorage()
+    try:
+        second.setup_window(
+            None, None, 200, 120, False, False, True, 'hidden')
+        assert second.frame_sync
+    finally:
+        Config.set('graphics', 'vsync', old)
+        second.teardown_window()
+        native._win.make_current()
+        native.canvas.ask_update()
+        turn(native)
 
 
 def test_native_wait_frame(native, display):

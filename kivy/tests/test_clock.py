@@ -331,27 +331,6 @@ def fake_time_clock():
 
 @pytest.mark.parametrize('fps', [30, 60, 120])
 @pytest.mark.parametrize('work', [0, .002])
-def test_idle_honors_maxfps(fake_time_clock, fps, work):
-    clock, advance = fake_time_clock
-    clock._max_fps = fps
-    for _ in range(10):
-        advance(work)
-        clock.idle()
-    assert clock._last_tick == pytest.approx(10 / fps)
-
-
-@pytest.mark.parametrize('fps', [60, 120])
-def test_idle_oversleep_does_not_accumulate(fake_time_clock, fps):
-    clock, advance = fake_time_clock
-    clock.usleep = lambda microseconds: advance(microseconds / 1000000. + .001)
-    clock._max_fps = fps
-    for _ in range(100):
-        clock.idle()
-    assert clock._last_tick == pytest.approx(100 / fps + .001)
-
-
-@pytest.mark.parametrize('fps', [30, 60, 120])
-@pytest.mark.parametrize('work', [0, .002])
 def test_async_idle_honors_maxfps(fake_time_clock, fps, work):
     import asyncio
     clock, advance = fake_time_clock
@@ -365,13 +344,3 @@ def test_async_idle_honors_maxfps(fake_time_clock, fps, work):
     asyncio.run(run())
     assert clock._last_tick == pytest.approx(10 / fps)
 
-
-def test_idle_after_slow_frame(fake_time_clock):
-    clock, advance = fake_time_clock
-    clock._max_fps = 60
-    advance(.05)
-    clock.idle()
-    assert clock._last_tick == pytest.approx(.05)
-    # no burst of frames to catch up
-    clock.idle()
-    assert clock._last_tick == pytest.approx(.05 + 1 / 60)

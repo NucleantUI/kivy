@@ -1,5 +1,5 @@
-# The Clock paced by a frame source (Clock.frame_source) and never by its
-# sleep: what a window that is told the refreshes of its display sets.
+# The Clock paced by a frame source (Clock.frame_source), the display a
+# window is on, and by nothing else: it has no sleep of its own.
 
 import pytest
 
@@ -57,11 +57,15 @@ def clock():
     return clock
 
 
-def test_without_a_source_the_clock_sleeps(clock):
+def test_without_a_display_nothing_is_waited_for(clock):
+    # No window yet, or one that is on no display.
+    clock.fake_time.now += .003         # the frame takes this long to make
     clock.idle()
+    clock.fake_time.now += .004
     clock.idle()
-    assert clock.fake_time.slept == pytest.approx(2 * PERIOD)
-    assert clock.frametime == pytest.approx(PERIOD)
+    assert clock.fake_time.slept == 0
+    assert clock.fake_time.now == pytest.approx(.007)
+    assert clock.frametime == pytest.approx(.004)
 
 
 def test_the_display_paces_the_frames(clock):
@@ -136,15 +140,16 @@ def test_maxfps_above_the_display_gives_the_display_s_rate(clock):
     assert clock.fake_time.slept == 0
 
 
-def test_a_source_that_is_not_active_leaves_the_sleep(clock):
+def test_a_source_that_is_not_active_is_not_waited_for(clock):
     # No window follows a display (the last one was closed).
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     display.active = False
     clock.idle()
+    clock.fake_time.now += .002
     clock.idle()
     assert display.waits == 0
-    assert clock.fake_time.slept == pytest.approx(2 * PERIOD)
-    assert clock.frametime == pytest.approx(PERIOD)
+    assert clock.fake_time.slept == 0
+    assert clock.frametime == pytest.approx(.002)
 
     # One does again: the display takes over, with nothing left of before.
     display.active = True

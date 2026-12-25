@@ -29,6 +29,8 @@ Storages
     No window at all: the frame is drawn into a surface nothing is shown
     from. Chosen with ``KIVY_VULKAN_HEADLESS=1``; what the tests and CI run
     on. Events can be given to it by hand (:meth:`_HeadlessStorage.push`).
+    It is on no display, so nothing paces its frames: each is made as soon
+    as the loop asks for it.
 
 What a storage's ``poll()`` returns
 -----------------------------------

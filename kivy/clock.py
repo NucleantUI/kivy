@@ -613,9 +613,11 @@ class ClockBaseBehavior(object):
     _async_wait_for = None
 
     frame_source = None
-    '''What paces the frames, when set: the display. A window that is told
-    each refresh of its display sets it, and the clock then never sleeps
-    towards ``maxfps``: every frame starts at a refresh. An object with:
+    '''What paces the frames: the display. A window sets it, and every
+    frame then starts at a refresh of the display the window is on. The
+    clock has no sleep of its own: while there is no display to wait for
+    (no window yet, or one that is on no display), a frame is made as soon
+    as it is asked for. An object with:
 
     - ``active``: whether a display is there to wait for: a window that
       follows one exists. It does not depend on the window being shown.
@@ -710,17 +712,9 @@ class ClockBaseBehavior(object):
         source = self.frame_source
         if source is not None and source.active:
             return self._idle_frame_source(source)
+        # No display to wait for, and nothing else is waited for: the frame
+        # is made now.
         self._frame_timestamp = None
-
-        fps = self._max_fps
-        if fps > 0:
-            usleep = self.usleep
-            deadline = self._next_frame_deadline(fps)
-            sleeptime = deadline - self.time()
-            while sleeptime > 0:
-                usleep(1000000 * sleeptime)
-                sleeptime = deadline - self.time()
-
         current = self.time()
         self._dt = current - self._last_tick
         self._last_tick = current

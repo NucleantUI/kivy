@@ -268,8 +268,7 @@ typedef void (*kvw_frame_callback)(kvw_window *window, const kvw_frame *frame, v
 /* Whether the refreshes of the display the window is on count as frames.
    Off by default. It follows the window from display to display, and does
    not depend on the window being shown: a hidden or covered window is
-   still on a display. 0 where the system cannot tell the refreshes: the
-   caller then paces itself. */
+   still on a display. 0 where the system cannot tell the refreshes. */
 int kvw_window_set_frame_sync(kvw_window *window, int enabled);
 void kvw_window_set_frame_callback(kvw_window *window, kvw_frame_callback callback, void *userdata);
 

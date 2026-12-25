@@ -109,8 +109,10 @@ class _WindowVulkanStorage:
     @property
     def frame_sync(self):
         '''Whether the refreshes of the display the window is on are counted
-        as frames (see :func:`wait_frame`). On with ``[graphics] vsync``,
-        where the system can tell them.
+        as frames (see :func:`wait_frame`). On for every window: they are
+        what clocks the frames, whatever ``[graphics] vsync`` says about
+        handing a frame over to the display. A system that cannot tell them
+        has no window.
         '''
 
     def set_frame_sync(self, enabled):

@@ -401,18 +401,21 @@ cdef class _WindowVulkanStorage:
             self._surface_size[0], self._surface_size[1],
             native_handle=<uintptr_t>kvw_window_surface_handle(self._window))
         vsync = Config.get('graphics', 'vsync', fallback='')
-        wait_display = True
         if vsync not in ('', 'none'):
             try:
-                wait_display = int(vsync) != 0
-                self.surface.set_vsync(wait_display)
+                self.surface.set_vsync(int(vsync) != 0)
             except ValueError:
                 Logger.warning(
                     'WindowVulkan: graphics.vsync is not a number: '
                     '%r' % vsync)
-        # With vsync, the display's refreshes are also what ticks the
-        # Clock (see wait_frame).
-        self.frame_sync = wait_display and self.set_frame_sync(True)
+        # The display's refreshes are what ticks the Clock (see
+        # wait_frame), whatever `vsync` says about handing a frame over.
+        self.frame_sync = self.set_frame_sync(True)
+        if not self.frame_sync:
+            self.teardown_window()
+            raise RuntimeError(
+                'WindowVulkan: this system does not tell the refreshes of '
+                'the display, which are what clocks the frames')
         return metrics.width, metrics.height
 
     def teardown_window(self):
