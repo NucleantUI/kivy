@@ -1,18 +1,3 @@
-'''
-Vulkan context
-==============
-
-The Vulkan device Kivy's GL calls run on, and the surfaces they draw into.
-
-The implementation is C++ (``kivy/lib/vkgl``), compiled into this extension.
-:func:`init` creates the instance and the device once per process. A
-:class:`VulkanSurface` is what OpenGL calls framebuffer 0: made on a window's
-native handle (its ``CAMetalLayer`` on macOS and iOS) it presents to that
-window, made without one it is an offscreen surface (what the tests use).
-
-.. versionadded:: 3.0.0
-'''
-
 from libc.stdint cimport uintptr_t, uint32_t
 from kivy.graphics.vulkan_backend cimport vkgl
 
@@ -23,11 +8,6 @@ cdef bint _initialized = False
 
 
 def init():
-    '''Create the Vulkan instance, device and GL context. Does nothing when
-    called again.
-
-    :raises: `RuntimeError` when no usable Vulkan device is found.
-    '''
     global _initialized
     if _initialized:
         return
@@ -39,10 +19,6 @@ def init():
 
 
 def shutdown():
-    '''Destroy the device and everything made on it. Every
-    :class:`VulkanSurface` is dead afterwards, and :func:`init` will not
-    create a second device.
-    '''
     global _initialized
     if _initialized:
         vkgl.vkgl_shutdown()
@@ -50,7 +26,6 @@ def shutdown():
 
 
 def device_name():
-    '''The name of the GPU, or an empty string before :func:`init`.'''
     return vkgl.vkgl_device_name().decode('utf-8', 'replace')
 
 
@@ -98,20 +73,6 @@ cdef void vulkan_flush_pending() noexcept nogil:
 
 
 cdef class VulkanSurface:
-    '''Framebuffer 0: what Kivy draws a window's content into.
-
-    :Parameters:
-        `width`, `height`: int
-            Size in pixels.
-        `native_handle`: int, defaults to 0
-            Address of what the platform makes a Vulkan surface on: the
-            window's ``CAMetalLayer`` on macOS and iOS. Without one the
-            surface is offscreen: :meth:`present` finishes the frame and
-            shows nothing.
-
-    The first surface created becomes the current one.
-    '''
-
     def __cinit__(self, *args, **kwargs):
         self._surface = NULL
         self._width = 0
@@ -139,21 +100,17 @@ cdef class VulkanSurface:
 
     @property
     def size(self):
-        '''Size in pixels, as last set.'''
         return self._width, self._height
 
     @property
     def has_window(self):
-        '''True when the surface presents to a window.'''
         return bool(self._has_window)
 
     def make_current(self):
-        '''Make this surface framebuffer 0 for the GL calls that follow.'''
         if self._surface != NULL:
             vkgl.vkgl_surface_make_current(<vkgl.vkgl_surface *>self._surface)
 
     def resize(self, int width, int height):
-        '''Change the size, in pixels. What was drawn is lost.'''
         if self._surface == NULL:
             return
         if not vkgl.vkgl_surface_resize(
@@ -165,11 +122,6 @@ cdef class VulkanSurface:
         self._height = max(1, height)
 
     def present(self):
-        '''End the frame: submit what was drawn and, with a window, show it.
-
-        Returns False when there is a window and the frame could not be
-        shown (it has no area, for instance).
-        '''
         cdef int shown
         if self._surface == NULL:
             return False
@@ -179,27 +131,16 @@ cdef class VulkanSurface:
         return bool(shown)
 
     def set_vsync(self, vsync):
-        '''Whether :meth:`present` waits for the display. On by default.'''
         if self._surface != NULL:
             vkgl.vkgl_surface_set_vsync(
                 <vkgl.vkgl_surface *>self._surface, 1 if vsync else 0)
 
     def capture_next_present(self):
-        '''For tests: make the next :meth:`present` that shows a frame keep
-        a copy of the image it hands to the display. :meth:`captured` gives
-        it back.
-        '''
         if self._surface != NULL:
             vkgl.vkgl_surface_capture_next_present(
                 <vkgl.vkgl_surface *>self._surface)
 
     def captured(self):
-        '''What the last captured :meth:`present` handed to the display, as
-        ``(width, height, pixels)``: `pixels` is 8-bit RGBA, the rows from
-        the top of the display down. ``None`` when there is none: no
-        window, nothing presented since :meth:`capture_next_present`, or a
-        swapchain whose images cannot be read.
-        '''
         cdef int width = 0, height = 0
         cdef bytearray pixels
         cdef unsigned char[::1] view
@@ -215,7 +156,6 @@ cdef class VulkanSurface:
         return width, height, bytes(pixels)
 
     def destroy(self):
-        '''Free the surface. It cannot be used afterwards.'''
         if self._surface != NULL:
             vkgl.vkgl_surface_destroy(<vkgl.vkgl_surface *>self._surface)
             self._surface = NULL

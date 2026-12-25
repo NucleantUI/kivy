@@ -5,4 +5,5 @@ recursive-include kivy/data *.png *.jpg *.ttf *.kv *.fs *.vs *.json *.gif *.atla
 recursive-include kivy/tools *.png *.txt *.bat *.sh *.py
 recursive-include kivy/tests *.py *.png
 recursive-include kivy/tests/audio_fixtures *
-recursive-include kivy *.pyd *.pyx *.c *.pxi *.h *.pxd *.m
+recursive-include kivy *.pyd *.pyx *.c *.pxi *.h *.pxd *.m *.pyi
+recursive-include kivy/lib/vkgl *.cpp *.h *.py

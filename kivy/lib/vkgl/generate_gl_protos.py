@@ -1,18 +1,17 @@
-"""Generates src/vkgl_gl_protos.h from Kivy's own GL declarations.
-
-    python kivy/lib/vkgl/generate_gl_protos.py
-
-setup.py runs it before a build with USE_VULKAN, so the header is not kept
-in git.
-
-The function table Kivy draws through is ``GLES2_Context`` in
-``kivy/graphics/cgl.pxd``. For each member this writes a prototype of the
-function that implements it (``vk_glClear`` for ``glClear``), with the
-member's exact signature, and one row of the table ``vkgl_get_proc_address``
-searches. ``vkgl_api.cpp`` defines the functions; a definition whose
-signature drifts from cgl.pxd then fails to compile instead of being called
-through the wrong pointer type.
-"""
+# Generates src/vkgl_gl_protos.h from Kivy's own GL declarations.
+#
+#     python kivy/lib/vkgl/generate_gl_protos.py
+#
+# setup.py runs it before a build with USE_VULKAN, so the header is not kept
+# in git.
+#
+# The function table Kivy draws through is ``GLES2_Context`` in
+# ``kivy/graphics/cgl.pxd``. For each member this writes a prototype of the
+# function that implements it (``vk_glClear`` for ``glClear``), with the
+# member's exact signature, and one row of the table ``vkgl_get_proc_address``
+# searches. ``vkgl_api.cpp`` defines the functions; a definition whose
+# signature drifts from cgl.pxd then fails to compile instead of being called
+# through the wrong pointer type.
 import re
 from os.path import abspath, dirname, exists, join
 

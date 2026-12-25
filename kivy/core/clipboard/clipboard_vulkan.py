@@ -1,13 +1,3 @@
-'''
-Clipboard Vulkan: the system's clipboard through the native code of the
-Vulkan window (:mod:`kivy.core.window.window_vulkan`), for a Kivy built
-without SDL.
-
-It needs no window: it also works beside the headless one.
-
-.. versionadded:: 3.0.0
-'''
-
 __all__ = ('ClipboardVulkan', )
 
 from kivy.core.clipboard import ClipboardBase

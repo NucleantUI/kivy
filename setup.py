@@ -1931,6 +1931,7 @@ setup(
         'kivy':
             glob_paths('*.pxd', '*.pxi') +
             glob_paths('**/*.pxd', '**/*.pxi') +
+            glob_paths('**/*.pyi') +
             glob_paths('data/**/*.*') +
             glob_paths('include/**/*.*') +
             glob_paths('tools/**/*.*', excludes=('.pyc', '.enc')) +

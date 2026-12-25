@@ -1,47 +1,45 @@
 #!/usr/bin/env python3
-'''
-Vulkan backend dependencies
-===========================
-
-Fills ``$KIVY_DEPS_ROOT/dist`` with what the Vulkan backend (``USE_VULKAN``)
-is built against: the Vulkan and shaderc headers, a Vulkan library and
-shaderc. One script for every platform; what differs between them is in the
-``PLATFORMS`` table below and nowhere else.
-
-Where the libraries come from
------------------------------
-
-They are meant to be built here, from the upstream sources in ``UPSTREAM``.
-**That part is not written yet.** Until it is, ``--nucleant`` reuses the
-libraries NucleantVulkan has already built from those same tags. It is a
-shortcut for development and nothing else may come to depend on it:
-
-``--nucleant release``
-    the archives of NucleantVulkan's release: downloaded, checked against
-    the pinned sha256, kept in ``$KIVY_DEPS_ROOT/download``.
-``--nucleant PATH``
-    a NucleantVulkan checkout (or the directory holding one), to try
-    libraries built locally.
-
-The headers never come from there: they are the ones a library ships with,
-when it ships any (Apple's frameworks do), else those of the upstream tag.
-
-::
-
-    python tools/build_vulkan_dependencies.py --nucleant release
-    python tools/build_vulkan_dependencies.py --nucleant ../NucleantVulkan
-    python tools/build_vulkan_dependencies.py --nucleant release --platform ios
-    python tools/build_vulkan_dependencies.py --nucleant release \\
-        --platform android --arch arm64-v8a
-    python tools/build_vulkan_dependencies.py --list
-
-``KIVY_DEPS_ROOT`` (default ``./kivy-dependencies`` in the Kivy checkout) is
-read from the environment when ``--deps-root`` is not given.
-
-To add a platform or an architecture: add its row to ``PLATFORMS`` (and,
-for the shortcut, its archives to ``NUCLEANT_ARCHIVES``). ``setup.py``
-(``determine_vulkan_flags``) reads the same layout.
-'''
+# Vulkan backend dependencies
+# ===========================
+#
+# Fills ``$KIVY_DEPS_ROOT/dist`` with what the Vulkan backend (``USE_VULKAN``)
+# is built against: the Vulkan and shaderc headers, a Vulkan library and
+# shaderc. One script for every platform; what differs between them is in the
+# ``PLATFORMS`` table below and nowhere else.
+#
+# Where the libraries come from
+# -----------------------------
+#
+# They are meant to be built here, from the upstream sources in ``UPSTREAM``.
+# **That part is not written yet.** Until it is, ``--nucleant`` reuses the
+# libraries NucleantVulkan has already built from those same tags. It is a
+# shortcut for development and nothing else may come to depend on it:
+#
+# ``--nucleant release``
+#     the archives of NucleantVulkan's release: downloaded, checked against
+#     the pinned sha256, kept in ``$KIVY_DEPS_ROOT/download``.
+# ``--nucleant PATH``
+#     a NucleantVulkan checkout (or the directory holding one), to try
+#     libraries built locally.
+#
+# The headers never come from there: they are the ones a library ships with,
+# when it ships any (Apple's frameworks do), else those of the upstream tag.
+#
+# ::
+#
+#     python tools/build_vulkan_dependencies.py --nucleant release
+#     python tools/build_vulkan_dependencies.py --nucleant ../NucleantVulkan
+#     python tools/build_vulkan_dependencies.py --nucleant release --platform ios
+#     python tools/build_vulkan_dependencies.py --nucleant release \
+#         --platform android --arch arm64-v8a
+#     python tools/build_vulkan_dependencies.py --list
+#
+# ``KIVY_DEPS_ROOT`` (default ``./kivy-dependencies`` in the Kivy checkout) is
+# read from the environment when ``--deps-root`` is not given.
+#
+# To add a platform or an architecture: add its row to ``PLATFORMS`` (and,
+# for the shortcut, its archives to ``NUCLEANT_ARCHIVES``). ``setup.py``
+# (``determine_vulkan_flags``) reads the same layout.
 
 import argparse
 import fnmatch
@@ -108,9 +106,8 @@ NUCLEANT_ARCHIVES = {
 
 @dataclass(frozen=True)
 class Headers:
-    '''Headers that no library of the platform brings itself. They do not
-    depend on the platform and always come from upstream.
-    '''
+    # Headers that no library of the platform brings itself. They do not
+    # depend on the platform and always come from upstream.
 
     #: Directories copied into ``dist/include``.
     directories: tuple
@@ -141,16 +138,15 @@ HEADERS = (
 
 @dataclass(frozen=True)
 class XCFramework:
-    '''An Apple ``<name>.xcframework``.
-
-    With ``binary``, the library of the slice for ``slice_platform`` is
-    copied to that path in ``dist``. Without, the whole xcframework goes to
-    ``dist/Frameworks``, where Kivy's iOS build takes its frameworks from.
-
-    With ``headers``, the slice's own ``Headers`` fill that directory of
-    ``dist/include``, in place of the ones ``HEADERS`` lists under the same
-    name: a build of a library and its headers stay together.
-    '''
+    # An Apple ``<name>.xcframework``.
+    #
+    # With ``binary``, the library of the slice for ``slice_platform`` is
+    # copied to that path in ``dist``. Without, the whole xcframework goes to
+    # ``dist/Frameworks``, where Kivy's iOS build takes its frameworks from.
+    #
+    # With ``headers``, the slice's own ``Headers`` fill that directory of
+    # ``dist/include``, in place of the ones ``HEADERS`` lists under the same
+    # name: a build of a library and its headers stay together.
 
     name: str
     binary: str = ''
@@ -170,10 +166,9 @@ class XCFramework:
 
 @dataclass(frozen=True)
 class Bundle:
-    '''A ``<name>-<platform>-<arch>.artifactbundle``: ``lib/`` and, on
-    Windows, ``bin/``. Its ``lib`` goes to the platform's library directory
-    and its ``bin`` to ``dist/bin``.
-    '''
+    # A ``<name>-<platform>-<arch>.artifactbundle``: ``lib/`` and, on
+    # Windows, ``bin/``. Its ``lib`` goes to the platform's library directory
+    # and its ``bin`` to ``dist/bin``.
 
     name: str
     #: Which files are this library's. A checkout keeps every library of a
@@ -280,9 +275,8 @@ def sha256_of(path):
 
 
 def download(url, sha256, cache_dir):
-    '''Returns the path of ``url`` in ``cache_dir``, downloading it unless a
-    copy with the right checksum is already there.
-    '''
+    # Returns the path of ``url`` in ``cache_dir``, downloading it unless a
+    # copy with the right checksum is already there.
     target = cache_dir / url.rsplit('/', 1)[1]
     if target.exists() and sha256_of(target) == sha256:
         return target
@@ -307,7 +301,7 @@ def download(url, sha256, cache_dir):
 
 
 def inside(root, path):
-    '''``path`` made absolute, refused if it leaves ``root``.'''
+    # ``path`` made absolute, refused if it leaves ``root``.
     root = os.path.abspath(root)
     path = os.path.normpath(os.path.join(root, path))
     if path != root and not path.startswith(root + os.sep):
@@ -316,12 +310,11 @@ def inside(root, path):
 
 
 def unpack_zip(archive, sha256, cache_dir):
-    '''Unpacks ``archive`` beside itself and returns the directory.
-
-    ``zipfile`` writes a symbolic link as a file holding the link's target.
-    A macOS framework is made of links (``Versions/Current``), so they are
-    recreated here.
-    '''
+    # Unpacks ``archive`` beside itself and returns the directory.
+    #
+    # ``zipfile`` writes a symbolic link as a file holding the link's target.
+    # A macOS framework is made of links (``Versions/Current``), so they are
+    # recreated here.
     root = cache_dir / archive.name[:-len('.zip')]
     # Beside the directory, not in it: an xcframework is copied whole.
     marker = cache_dir / (root.name + '.unpacked')

@@ -1,65 +1,3 @@
-'''
-Vulkan Window
-=============
-
-Window provider that needs no SDL: Kivy's frame is drawn by the Vulkan GL
-backend (:mod:`kivy.graphics.vulkan_backend`) and shown in a native window
-of Kivy's own.
-
-This module is the Kivy half and is the same on every platform: it turns
-the events of a *storage* into Kivy's window events. The storage is the
-native half: it owns the window, its input and the surface the frame is
-presented to.
-
-More than one window
---------------------
-
-Nothing here is tied to there being one window: each :class:`WindowVulkan`
-made is a window of its own, with its own storage (native window, events,
-surface). All of them draw with the one Vulkan device, so textures and
-shaders are shared between them.
-
-Storages
---------
-
-``_window_vulkan._WindowVulkanStorage``
-    A native window. Its platform code sits behind one C api, one
-    implementation file per platform.
-:class:`_HeadlessStorage`
-    No window at all: the frame is drawn into a surface nothing is shown
-    from. Chosen with ``KIVY_VULKAN_HEADLESS=1``; what the tests and CI run
-    on. Events can be given to it by hand (:meth:`_HeadlessStorage.push`).
-
-What a storage's ``poll()`` returns
------------------------------------
-
-``False`` when its queue is empty, ``None`` for an event to skip, else a
-tuple, the same ones Kivy's SDL3 window reads (key codes, scan codes and
-modifier bits are SDL's numbers, which Kivy's key maps are written in)::
-
-    ('quit',) ('windowclose',)
-    ('windowresized', w, h) ('windowmoved', x, y) ('windowexposed',)
-    ('windowminimized',) ('windowmaximized',) ('windowrestored',)
-    ('windowshown',) ('windowhidden',)
-    ('windowfocusgained',) ('windowfocuslost',)
-    ('windowenter',) ('windowleave',)
-    ('windowdisplaychanged', display) ('windowpixelsizechanged',)
-    ('windowdisplayscalechanged',)
-    ('mousemotion', x, y)
-    ('mousebuttondown', x, y, button) ('mousebuttonup', x, y, button)
-    ('mousewheelup' | 'down' | 'left' | 'right', x, y, None)
-    ('fingerdown' | 'fingermotion' | 'fingerup', id, x, y, pressure)
-    ('keydown', mod, key, scancode, None) ('keyup', mod, key, scancode, None)
-    ('textinput', text) ('textedit', text, start, length)
-    ('dropbegin',) ('dropfile', path) ('droptext', text) ('dropend',)
-
-Positions are in window coordinates (points, not pixels) with the origin at
-the top left; finger positions are 0-1 with the same origin. Text-editing
-offsets count characters.
-
-.. versionadded:: 3.0.0
-'''
-
 __all__ = ('WindowVulkan', )
 
 from collections import deque
@@ -156,12 +94,6 @@ SDLK_AC_BACK = 1073742106
 
 
 class _HeadlessStorage:
-    '''The storage with no window.
-
-    Also the reference for what a storage has to answer: the native one has
-    the same methods.
-    '''
-
     def __init__(self):
         self.surface = None
         self._size = [0, 0]
@@ -210,8 +142,6 @@ class _HeadlessStorage:
     # -- events
 
     def push(self, *event):
-        '''Queue an event, as the system would: ``push('mousemotion', 4, 2)``.
-        '''
         self._events.append(event)
 
     def test_event(self, kind, x=0., y=0., a=0, b=0, text=None):
@@ -351,9 +281,6 @@ class VulkanMotionEvent(MotionEvent):
 
 
 class VulkanMotionEventProvider(MotionEventProvider):
-    '''Touches of a touch screen, as a window's storage reports them. One
-    per window.'''
-
     def __init__(self, device, args):
         super().__init__(device, args)
         self.win = None

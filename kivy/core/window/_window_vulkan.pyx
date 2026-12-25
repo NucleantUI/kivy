@@ -1,24 +1,3 @@
-'''
-Native storage of the Vulkan window
-===================================
-
-The native half of :mod:`kivy.core.window.window_vulkan`: a window of the
-system, its input, and the surface Kivy's frame is presented to.
-
-Nothing of a platform is named in this file. It is written against the C api
-of ``_window_vulkan_implem.h``, which has one implementation file per
-platform (``_window_vulkan_macos.m``, ...), and it reaches Vulkan only
-through :class:`~kivy.graphics.vulkan_backend.vulkan_context.VulkanSurface`.
-
-A storage is one window, and any number of them can exist at once: each has
-its own events and its own surface. Only what is the system's is shared (the
-pump, the modifier keys, the clipboard) and the Vulkan device, so that a
-texture or a shader made for one window draws in every other.
-
-What :meth:`_WindowVulkanStorage.poll` returns is described in
-:mod:`~kivy.core.window.window_vulkan`.
-'''
-
 __all__ = ('_WindowVulkanStorage', 'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
            'clipboard_use_private')
@@ -198,7 +177,7 @@ cdef dict _FINGER_EVENTS = {
 
 
 cdef object _event_tuple(kvw_event *event):
-    '''The tuple Kivy's half reads for an event, or None to skip it.'''
+    # The tuple Kivy's half reads for an event, or None to skip it.
     cdef int kind = <int>event.type
     cdef bytes text = event.text if event.text != NULL else b''
 
@@ -253,12 +232,10 @@ cdef object _event_tuple(kvw_event *event):
 
 
 def clipboard_has_text():
-    '''Whether the system's clipboard holds text.'''
     return bool(kvw_clipboard_has_text())
 
 
 def clipboard_get_text():
-    '''The text of the system's clipboard; ``''`` when it holds none.'''
     cdef char *text = kvw_clipboard_get_text()
     if text == NULL:
         return ''
@@ -269,9 +246,6 @@ def clipboard_get_text():
 
 
 def clipboard_set_text(text):
-    '''Put `text` (str, or UTF-8 bytes) on the system's clipboard. False
-    when the system did not take it.
-    '''
     cdef bytes data
     if isinstance(text, bytes):
         data = text
@@ -283,9 +257,6 @@ def clipboard_set_text(text):
 
 
 def clipboard_use_private(private):
-    '''For tests: use a clipboard of this process's own in place of the
-    system's, so that a test run does not throw away what the user copied.
-    '''
     kvw_clipboard_use_private(1 if private else 0)
 
 
@@ -302,8 +273,6 @@ cdef void _on_live_resize(kvw_window *window, int width, int height,
 
 
 cdef class _WindowVulkanStorage:
-    '''A native window and the surface its frames go to.'''
-
     cdef kvw_window *_window
     cdef readonly object surface
     cdef object _event_filter
@@ -399,7 +368,7 @@ cdef class _WindowVulkanStorage:
             self._window = NULL
 
     cdef _sync_surface(self):
-        '''Bring the surface to the window's size in pixels.'''
+        # Bring the surface to the window's size in pixels.
         cdef kvw_metrics metrics
         if self.surface is None or self._window == NULL:
             return
@@ -410,11 +379,6 @@ cdef class _WindowVulkanStorage:
             self.surface.resize(size[0], size[1])
 
     def resize_window(self, width, height):
-        '''Make the window `width` by `height`; the surface follows.
-
-        Also what Kivy's half calls once the system has resized the window
-        itself, in which case only the surface is left to do.
-        '''
         cdef kvw_metrics metrics
         if self._window == NULL:
             return
@@ -424,10 +388,6 @@ cdef class _WindowVulkanStorage:
         self._sync_surface()
 
     def make_current(self):
-        '''Make this window's surface the one GL's framebuffer 0 is: to be
-        called before the window is drawn, as another window may have been
-        drawn since.
-        '''
         if self.surface is not None:
             self.surface.make_current()
 
@@ -445,14 +405,9 @@ cdef class _WindowVulkanStorage:
     # -- events
 
     def push(self, *event):
-        '''Queue an event by hand, ahead of the system's: for tests.'''
         self._pushed.append(event)
 
     def test_event(self, kind, x=0., y=0., a=0, b=0, text=None):
-        '''Send the window a made-up event of the system, through the path a
-        real one takes: for tests. See ``kvw_window_test_event``. Returns
-        False where the platform cannot.
-        '''
         cdef bytes c_kind = kind.encode('utf-8')
         cdef bytes c_text = text.encode('utf-8') if text is not None else b''
         if self._window == NULL:

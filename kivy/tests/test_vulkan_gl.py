@@ -1,17 +1,15 @@
-'''
-Vulkan GL backend tests
-=======================
-
-The OpenGL ES 2 calls Kivy makes, implemented on Vulkan (``kivy/lib/vkgl``),
-checked the way Kivy uses them: through the function table, with Kivy's
-default shader, drawing into an offscreen surface and reading the pixels
-back.
-
-They need a build with ``USE_VULKAN`` and a Vulkan device, and they need the
-process to use this backend, as only one GL backend can be loaded::
-
-    KIVY_GL_BACKEND=vulkan pytest kivy/tests/test_vulkan_gl.py
-'''
+# Vulkan GL backend tests
+# =======================
+#
+# The OpenGL ES 2 calls Kivy makes, implemented on Vulkan (``kivy/lib/vkgl``),
+# checked the way Kivy uses them: through the function table, with Kivy's
+# default shader, drawing into an offscreen surface and reading the pixels
+# back.
+#
+# They need a build with ``USE_VULKAN`` and a Vulkan device, and they need the
+# process to use this backend, as only one GL backend can be loaded::
+#
+#     KIVY_GL_BACKEND=vulkan pytest kivy/tests/test_vulkan_gl.py
 
 import os
 import struct
@@ -87,8 +85,8 @@ def floats(*values):
 
 
 class KivyLikeClient:
-    '''Kivy's side of the table: a surface, and the calls Kivy's graphics
-    code makes to draw into it.'''
+    # Kivy's side of the table: a surface, and the calls Kivy's graphics
+    # code makes to draw into it.
 
     def __init__(self, width=64, height=64):
         self.width = width
@@ -102,7 +100,7 @@ class KivyLikeClient:
         self.surface.destroy()
 
     def reset_state(self):
-        '''One context serves every test: put back what a test may change.'''
+        # One context serves every test: put back what a test may change.
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
         gl.glViewport(0, 0, self.width, self.height)
         for cap in (gl.GL_BLEND, gl.GL_SCISSOR_TEST, gl.GL_STENCIL_TEST,
@@ -132,7 +130,7 @@ class KivyLikeClient:
         return shader
 
     def kivy_program(self, vertex=KIVY_VERTEX, fragment=KIVY_FRAGMENT):
-        '''Kivy's default program, linked and in use.'''
+        # Kivy's default program, linked and in use.
         program = gl.glCreateProgram()
         gl.glAttachShader(program, self.compile(gl.GL_VERTEX_SHADER, vertex))
         gl.glAttachShader(
@@ -145,7 +143,7 @@ class KivyLikeClient:
 
     def setup_projection(self, program, color=(1, 1, 1, 1), width=None,
                          height=None):
-        '''Kivy's 2D setup: pixel coordinates, origin bottom-left.'''
+        # Kivy's 2D setup: pixel coordinates, origin bottom-left.
         w = float(width or self.width)
         h = float(height or self.height)
         projection = floats(
@@ -161,8 +159,8 @@ class KivyLikeClient:
         gl.glUniform1i(location(program, b'texture0'), 0)
 
     def texture(self, width, height, pixels, filter=gl.GL_NEAREST):
-        '''A texture of `pixels` (RGBA rows, first row first) bound to unit
-        0.'''
+        # A texture of `pixels` (RGBA rows, first row first) bound to unit
+        #         0.
         name = gl.glGenTextures(1)[0]
         gl.glActiveTexture(gl.GL_TEXTURE0)
         gl.glBindTexture(gl.GL_TEXTURE_2D, name)
@@ -179,8 +177,8 @@ class KivyLikeClient:
 
     def rectangle(self, program, x, y, width, height, mode=gl.GL_TRIANGLES,
                   indices=(0, 1, 2, 2, 3, 0)):
-        '''Kivy's Rectangle: four (x, y, u, v) vertices in one VBO, drawn
-        with unsigned short indices.'''
+        # Kivy's Rectangle: four (x, y, u, v) vertices in one VBO, drawn
+        #         with unsigned short indices.
         vertices = floats(
             x, y, 0, 0,
             x + width, y, 1, 0,
@@ -205,8 +203,8 @@ class KivyLikeClient:
         gl.glDeleteBuffers(2, struct.pack('2I', vbo, ibo))
 
     def read(self):
-        '''glReadPixels of the whole framebuffer: `pixel(x, y)` with row 0
-        the bottom.'''
+        # glReadPixels of the whole framebuffer: `pixel(x, y)` with row 0
+        #         the bottom.
         data = gl.glReadPixels(
             0, 0, self.width, self.height, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE)
         width = self.width
@@ -302,8 +300,8 @@ def test_texture_row_zero_is_sampled_at_the_bottom(kivy):
 
 
 def test_minification_without_mipmaps_uses_the_min_filter(kivy):
-    '''A texture shrunk with no mipmaps samples level 0 with MIN_FILTER:
-    nearest picks texels, even when MAG_FILTER is linear.'''
+    # A texture shrunk with no mipmaps samples level 0 with MIN_FILTER:
+    # nearest picks texels, even when MAG_FILTER is linear.
     program = kivy.kivy_program()
     kivy.setup_projection(program)
     # A 1-texel checker, 64x64, drawn at 8x8: every pixel lands between
@@ -475,9 +473,9 @@ def test_get_string_answers_as_gles2(kivy):
 
 
 def test_standard_derivatives_compile_and_measure_pixels(kivy):
-    '''GLSL ES 1.00 asks for derivatives with an extension; Vulkan GLSL has
-    them built in. The fill below is opaque red only where the screen-space
-    slope of x is one pixel per pixel, which it is for a 1:1 rectangle.'''
+    # GLSL ES 1.00 asks for derivatives with an extension; Vulkan GLSL has
+    # them built in. The fill below is opaque red only where the screen-space
+    # slope of x is one pixel per pixel, which it is for a 1:1 rectangle.
     kivy.clear(0, 0, 0, 1)
     fragment = b'''
 #extension GL_OES_standard_derivatives : enable
@@ -500,8 +498,8 @@ void main (void){
 
 
 def test_mipmaps_are_generated_and_sampled(kivy):
-    '''glGenerateMipmap builds the chain; a mipmapped min filter then reads
-    the small levels, where a 1-texel checker has averaged to grey.'''
+    # glGenerateMipmap builds the chain; a mipmapped min filter then reads
+    # the small levels, where a 1-texel checker has averaged to grey.
     program = kivy.kivy_program()
     kivy.setup_projection(program)
     checker = []

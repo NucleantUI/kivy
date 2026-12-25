@@ -1,20 +1,19 @@
-"""The Vulkan window provider (kivy.core.window.window_vulkan).
-
-Three kinds of tests:
-
-* Kivy's half on a fake storage. These need no window, and are what
-  test_window_sdl3_*.py check for the SDL window.
-* Kivy's half on the storage it really runs on, headless or native, with the
-  storage's events given by hand.
-* The native window: made-up events of the system through to Kivy's events,
-  the size, the image handed to the display, the clipboard. Skipped on the
-  headless window (KIVY_VULKAN_HEADLESS=1).
-* More than one window at once: the provider has nothing that ties it to a
-  single one.
-
-Run with KIVY_WINDOW=vulkan KIVY_GL_BACKEND=vulkan. To keep the native
-window off the screen: KCFG_GRAPHICS_WINDOW_STATE=hidden.
-"""
+# The Vulkan window provider (kivy.core.window.window_vulkan).
+#
+# Three kinds of tests:
+#
+# * Kivy's half on a fake storage. These need no window, and are what
+#   test_window_sdl3_*.py check for the SDL window.
+# * Kivy's half on the storage it really runs on, headless or native, with the
+#   storage's events given by hand.
+# * The native window: made-up events of the system through to Kivy's events,
+#   the size, the image handed to the display, the clipboard. Skipped on the
+#   headless window (KIVY_VULKAN_HEADLESS=1).
+# * More than one window at once: the provider has nothing that ties it to a
+#   single one.
+#
+# Run with KIVY_WINDOW=vulkan KIVY_GL_BACKEND=vulkan. To keep the native
+# window off the screen: KCFG_GRAPHICS_WINDOW_STATE=hidden.
 from contextlib import contextmanager
 from unittest import mock
 
@@ -45,7 +44,7 @@ def window_vulkan():
 
 
 class FakeStorage:
-    """Plays a fixed list of events."""
+    # Plays a fixed list of events.
 
     def __init__(self, events=(), density=1.0, window_size=None):
         self.events = list(events)
@@ -63,10 +62,9 @@ class FakeStorage:
 
 @contextmanager
 def fake_window(window_vulkan, storage, **attributes):
-    """A WindowVulkan on `storage` that never ran __init__: it would open a
-    real window. (WindowVulkan is no singleton: this is an object of its
-    own, and the real window, if there is one, is not touched.)
-    """
+    # A WindowVulkan on `storage` that never ran __init__: it would open a
+    # real window. (WindowVulkan is no singleton: this is an object of its
+    # own, and the real window, if there is one, is not touched.)
     cls = window_vulkan.WindowVulkan
     with mock.patch.object(EventLoop, 'quit', False):
         window = cls.__new__(cls)
@@ -148,8 +146,8 @@ def test_windowpixelsizechanged_schedules_resize_on_density_change(
 
 
 class PausedStorage(FakeStorage):
-    """Plays its events while paused, then ends the pause on the next wait,
-    as the event filter does when the app comes back to the foreground."""
+    # Plays its events while paused, then ends the pause on the next wait,
+    # as the event filter does when the app comes back to the foreground.
 
     window = None
 
@@ -207,7 +205,7 @@ def test_unpaused_mainloop_does_not_read_size_back(window_vulkan):
 
 
 class Recorder:
-    """Kivy's window events, as (name, *args) in the order they came."""
+    # Kivy's window events, as (name, *args) in the order they came.
 
     NAMES = (
         'on_mouse_down', 'on_mouse_up', 'on_mouse_move', 'on_key_down',
@@ -236,7 +234,7 @@ class Recorder:
 
 
 def turn(window, count=2):
-    """What EventLoop.mainloop() does `count` times."""
+    # What EventLoop.mainloop() does `count` times.
     for _ in range(count):
         EventLoop.idle()
         window.mainloop()
@@ -355,7 +353,7 @@ def test_system_size_resizes_window_and_surface(window):
 
 @pytest.fixture
 def native(window):
-    """The window, when it is a native one; skipped on the headless one."""
+    # The window, when it is a native one; skipped on the headless one.
     if not hasattr(window._win, 'get_native_handle') or \
             window._win.get_native_handle() is None:
         pytest.skip('needs the native window, not the headless one')
@@ -363,7 +361,7 @@ def native(window):
 
 
 def send(window, *events):
-    """Give the system's made-up events to the native window."""
+    # Give the system's made-up events to the native window.
     for event in events:
         if not window._win.test_event(*event):
             pytest.skip('this platform cannot make up %r' % (event[0], ))
@@ -625,8 +623,8 @@ def test_touch_providers_do_not_share_their_touches(window_vulkan):
 
 
 def _clear_and_show(storage, color):
-    """Fill the storage's surface with `color`; return what it then hands
-    to the display, as the colour of its first and last pixel."""
+    # Fill the storage's surface with `color`; return what it then hands
+    # to the display, as the colour of its first and last pixel.
     from kivy.graphics.opengl import (
         GL_COLOR_BUFFER_BIT, glClear, glClearColor)
     storage.make_current()
@@ -702,12 +700,11 @@ def test_two_native_windows_keep_their_events_and_frames_apart(native):
 
 
 def test_two_kivy_windows_side_by_side(window, window_vulkan):
-    """A second WindowVulkan, whole: its own storage, canvas and events.
-
-    Stock Kivy's EventLoop knows one window, so this second one is not
-    given to it: the test turns it by hand, which is what a loop of its own
-    would do.
-    """
+    # A second WindowVulkan, whole: its own storage, canvas and events.
+    #
+    # Stock Kivy's EventLoop knows one window, so this second one is not
+    # given to it: the test turns it by hand, which is what a loop of its own
+    # would do.
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.opengl import (
         GL_RGBA, GL_UNSIGNED_BYTE, glReadPixels)
@@ -775,7 +772,7 @@ def test_two_kivy_windows_side_by_side(window, window_vulkan):
 
 
 def _hidden_config(get):
-    """Config.get, but with a window that is not shown."""
+    # Config.get, but with a window that is not shown.
     def hidden_get(section, option, *args, **kwargs):
         if (section, option) == ('graphics', 'window_state'):
             return 'hidden'

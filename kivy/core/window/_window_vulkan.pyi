@@ -1,0 +1,148 @@
+'''
+Native storage of the Vulkan window
+===================================
+
+The native half of :mod:`kivy.core.window.window_vulkan`: a window of the
+system, its input, and the surface Kivy's frame is presented to.
+
+Nothing of a platform is named in this file. It is written against the C api
+of ``_window_vulkan_implem.h``, which has one implementation file per
+platform (``_window_vulkan_macos.m``, ...), and it reaches Vulkan only
+through :class:`~kivy.graphics.vulkan_backend.vulkan_context.VulkanSurface`.
+
+A storage is one window, and any number of them can exist at once: each has
+its own events and its own surface. Only what is the system's is shared (the
+pump, the modifier keys, the clipboard) and the Vulkan device, so that a
+texture or a shader made for one window draws in every other.
+
+What :meth:`_WindowVulkanStorage.poll` returns is described in
+:mod:`~kivy.core.window.window_vulkan`.
+'''
+
+__all__ = ('_WindowVulkanStorage', 'clipboard_has_text',
+           'clipboard_get_text', 'clipboard_set_text',
+           'clipboard_use_private')
+
+
+def clipboard_has_text():
+    '''Whether the system's clipboard holds text.'''
+
+
+def clipboard_get_text():
+    '''The text of the system's clipboard; ``''`` when it holds none.'''
+
+
+def clipboard_set_text(text):
+    '''Put `text` (str, or UTF-8 bytes) on the system's clipboard. False
+    when the system did not take it.
+    '''
+
+
+def clipboard_use_private(private):
+    '''For tests: use a clipboard of this process's own in place of the
+    system's, so that a test run does not throw away what the user copied.
+    '''
+
+
+class _WindowVulkanStorage:
+    '''A native window and the surface its frames go to.'''
+
+    def set_event_filter(self, event_filter): ...
+
+    def setup_window(self, x, y, width, height, borderless, fullscreen, resizable, state, gl_backend): ...
+
+    def teardown_window(self): ...
+
+    def resize_window(self, width, height):
+        '''Make the window `width` by `height`; the surface follows.
+
+        Also what Kivy's half calls once the system has resized the window
+        itself, in which case only the surface is left to do.
+        '''
+
+    def make_current(self):
+        '''Make this window's surface the one GL's framebuffer 0 is: to be
+        called before the window is drawn, as another window may have been
+        drawn since.
+        '''
+
+    def flip(self): ...
+
+    def push(self, *event):
+        '''Queue an event by hand, ahead of the system's: for tests.'''
+
+    def test_event(self, kind, x=..., y=..., a=..., b=..., text=...):
+        '''Send the window a made-up event of the system, through the path a
+        real one takes: for tests. See ``kvw_window_test_event``. Returns
+        False where the platform cannot.
+        '''
+
+    def poll(self): ...
+
+    def wait_event(self): ...
+
+    def get_current_key_modifiers(self): ...
+
+    def get_relative_mouse_pos(self): ...
+
+    @property
+    def window_size(self): ...
+
+    @property
+    def window_pixel_size(self): ...
+
+    def get_window_pixel_density(self): ...
+
+    def get_window_display_scale(self): ...
+
+    def get_window_pos(self): ...
+
+    def get_window_opacity(self): ...
+
+    def get_window_info(self): ...
+
+    def get_native_handle(self): ...
+
+    def get_system_theme(self): ...
+
+    def set_window_pos(self, x, y): ...
+
+    def set_window_opacity(self, opacity): ...
+
+    def set_window_title(self, title): ...
+
+    def set_window_icon(self, filename): ...
+
+    def set_minimum_size(self, width, height): ...
+
+    def set_always_on_top(self, always_on_top): ...
+
+    def set_allow_screensaver(self, allow_screensaver): ...
+
+    def set_border_state(self, borderless): ...
+
+    def set_fullscreen_mode(self, mode): ...
+
+    def maximize_window(self): ...
+
+    def minimize_window(self): ...
+
+    def restore_window(self): ...
+
+    def hide_window(self): ...
+
+    def show_window(self): ...
+
+    def raise_window(self): ...
+
+    def set_cursor_visible(self, visible): ...
+
+    def set_system_cursor(self, name): ...
+
+    def grab_mouse(self, grab): ...
+
+    def show_keyboard(self, system_keyboard, softinput_mode, input_type, keyboard_suggestions=...): ...
+
+    def hide_keyboard(self): ...
+
+    def is_keyboard_shown(self): ...
