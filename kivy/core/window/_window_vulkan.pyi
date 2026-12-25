@@ -20,6 +20,7 @@ What :meth:`_WindowVulkanStorage.poll` returns is described in
 '''
 
 __all__ = ('_WindowVulkanStorage', 'frame_sync_active', 'wait_frame',
+           'interrupt_frame_wait', 'frame_fileno', 'take_frame',
            'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
            'clipboard_use_private')
@@ -46,6 +47,31 @@ def wait_frame(timeout: float):
     A refresh that comes while the system holds the event loop (a window
     being dragged to a new size) is given to the window's event filter as
     ``'displayframe'`` instead, and to the call made from there.
+    '''
+
+
+def interrupt_frame_wait():
+    '''End a wait for the next refresh now, with none: :func:`wait_frame`
+    returns ``None`` (the call going on, or else the next one), and
+    :func:`frame_fileno` has something to read. From any thread.
+    '''
+
+
+def frame_fileno() -> int:
+    '''A file descriptor that has something to read from the moment a
+    display has refreshed, or :func:`interrupt_frame_wait` was called, until
+    :func:`take_frame`. It is only to be waited on, never read from.
+
+    For a loop that cannot stay in :func:`wait_frame` as it has other things
+    to run meanwhile: an async one. The refreshes are told by a thread of
+    their own from the first call on. ``-1`` where the system cannot.
+    '''
+
+
+def take_frame():
+    '''The refresh that came since the last call, as :func:`wait_frame`
+    returns it, or ``None``. Does not wait, and runs none of the system's
+    events. Empties :func:`frame_fileno`.
     '''
 
 

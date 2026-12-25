@@ -285,6 +285,23 @@ int kvw_frame_sync_active(void);
    when called from inside kvw_pump() (from one of the callbacks). */
 int kvw_wait_frame(double timeout, kvw_frame *frame);
 
+/* Ends a wait for the next refresh now, with none: kvw_wait_frame()
+   returns 0 (the one going on, or else the next), and kvw_frame_fd() has
+   something to read. From any thread. */
+void kvw_interrupt_frame_wait(void);
+
+/* For a loop that cannot stay in kvw_wait_frame() until the next refresh,
+   as it has other things to run meanwhile (an async one): a file descriptor
+   that has something to read from the moment a display has refreshed, or
+   kvw_interrupt_frame_wait() was called, until kvw_take_frame(). Never read
+   from it. The refreshes are told by a thread of their own from the first
+   call on. -1 where the system cannot. */
+int kvw_frame_fd(void);
+
+/* The refresh that came since the last call, without waiting: 1 with
+   `frame` filled, 0 when there is none. Empties kvw_frame_fd(). */
+int kvw_take_frame(kvw_frame *frame);
+
 /* MARK: - Tests */
 
 /* Sends the window a made-up system event, through the same path a real

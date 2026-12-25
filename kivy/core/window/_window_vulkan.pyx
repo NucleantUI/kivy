@@ -1,4 +1,5 @@
 __all__ = ('_WindowVulkanStorage', 'frame_sync_active', 'wait_frame',
+           'interrupt_frame_wait', 'frame_fileno', 'take_frame',
            'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
            'clipboard_use_private')
@@ -119,6 +120,9 @@ cdef extern from "_window_vulkan_implem.h" nogil:
     double kvw_window_refresh_rate(kvw_window *window)
     int kvw_frame_sync_active()
     int kvw_wait_frame(double timeout, kvw_frame *frame) nogil
+    void kvw_interrupt_frame_wait() nogil
+    int kvw_frame_fd()
+    int kvw_take_frame(kvw_frame *frame)
 
     kvw_window *kvw_window_create(const kvw_window_config *config)
     void kvw_window_destroy(kvw_window *window)
@@ -307,6 +311,21 @@ def wait_frame(double timeout):
     with nogil:
         got = kvw_wait_frame(timeout, &frame)
     if not got:
+        return None
+    return frame.timestamp, frame.period
+
+
+def interrupt_frame_wait():
+    kvw_interrupt_frame_wait()
+
+
+def frame_fileno():
+    return kvw_frame_fd()
+
+
+def take_frame():
+    cdef kvw_frame frame
+    if not kvw_take_frame(&frame):
         return None
     return frame.timestamp, frame.period
 

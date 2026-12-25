@@ -462,7 +462,6 @@ from kivy.context import register_context
 from kivy.config import Config
 from kivy.logger import Logger
 from time import perf_counter as _default_time
-import time
 try:
     from kivy._clock import CyClockBase, ClockEvent, FreeClockEvent, \
         CyClockBaseFree, ClockNotRunningError
@@ -480,92 +479,56 @@ from threading import Event as ThreadingEvent
 # some reading: http://gameprogrammingpatterns.com/game-loop.html
 
 
-def _get_sleep_obj():
-    pass
-
-
 try:
-    import ctypes
-    if platform in ('win32', 'cygwin'):
-        # Win32 Sleep function is only 10-millisecond resolution, so
-        # instead use a waitable timer object, which has up to
-        # 100-nanosecond resolution (hardware and implementation
-        # dependent, of course).
+    if platform not in ('win32', 'cygwin', 'android', 'ios', 'darwin'):
+        import ctypes
+        from ctypes.util import find_library
+        _libc = ctypes.CDLL(find_library('c'), use_errno=True)
 
-        _kernel32 = ctypes.windll.kernel32
+        def _libc_clock_gettime_wrapper():
+            from os import strerror
 
-        def _get_sleep_obj():  # noqa: F811
-            return _kernel32.CreateWaitableTimerA(None, True, None)
+            class struct_tv(ctypes.Structure):
+                _fields_ = [('tv_sec', ctypes.c_long),
+                            ('tv_usec', ctypes.c_long)]
 
-        def _usleep(microseconds, obj=None):
-            delay = ctypes.c_longlong(int(-microseconds * 10))
-            _kernel32.SetWaitableTimer(
-                obj, ctypes.byref(delay), 0,
-                ctypes.c_void_p(), ctypes.c_void_p(), False)
-            _kernel32.WaitForSingleObject(obj, 0xffffffff)
-    elif platform in {'android', 'ios'}:
-        # on mobile platforms, just use time.sleep
-        def _usleep(microseconds, obj=None):
-            time.sleep(microseconds / 1000000.)
-    else:
-        if platform == 'darwin':
-            _libc = ctypes.CDLL('libc.dylib')
-        else:
-            from ctypes.util import find_library
-            _libc = ctypes.CDLL(find_library('c'), use_errno=True)
+            _clock_gettime = _libc.clock_gettime
+            _clock_gettime.argtypes = [ctypes.c_long,
+                                       ctypes.POINTER(struct_tv)]
 
-            def _libc_clock_gettime_wrapper():
-                from os import strerror
+            if 'linux' in platform:
+                _clockid = 4  # CLOCK_MONOTONIC_RAW (Linux specific)
+            elif 'freebsd' in platform:
+                # clockid constants from sys/time.h
+                # _clockid = 4 # CLOCK_MONOTONIC (FreeBSD specific)
+                # 11: CLOCK_MONOTONIC_PRECISE (FreeBSD known OK for 10.2)
+                _clockid = 11
+                # _clockid = 12
+                # 12: CLOCK_MONOTONIC_FAST (FreeBSD specific)
+                Logger.debug('clock.py: {{{:s}}} clock ID {:d}'.format(
+                    platform, _clockid))
+            elif 'openbsd' in platform:
+                _clockid = 3  # CLOCK_MONOTONIC
+            else:
+                _clockid = 1  # CLOCK_MONOTONIC
 
-                class struct_tv(ctypes.Structure):
-                    _fields_ = [('tv_sec', ctypes.c_long),
-                                ('tv_usec', ctypes.c_long)]
+            tv = struct_tv()
 
-                _clock_gettime = _libc.clock_gettime
-                _clock_gettime.argtypes = [ctypes.c_long,
-                                           ctypes.POINTER(struct_tv)]
+            def _time():
+                if _clock_gettime(ctypes.c_long(_clockid),
+                                  ctypes.pointer(tv)) != 0:
+                    _ernno = ctypes.get_errno()
+                    raise OSError(_ernno, strerror(_ernno))
+                return tv.tv_sec + (tv.tv_usec * 0.000000001)
 
-                if 'linux' in platform:
-                    _clockid = 4  # CLOCK_MONOTONIC_RAW (Linux specific)
-                elif 'freebsd' in platform:
-                    # clockid constants from sys/time.h
-                    # _clockid = 4 # CLOCK_MONOTONIC (FreeBSD specific)
-                    # 11: CLOCK_MONOTONIC_PRECISE (FreeBSD known OK for 10.2)
-                    _clockid = 11
-                    # _clockid = 12
-                    # 12: CLOCK_MONOTONIC_FAST (FreeBSD specific)
-                    Logger.debug('clock.py: {{{:s}}} clock ID {:d}'.format(
-                        platform, _clockid))
-                elif 'openbsd' in platform:
-                    _clockid = 3  # CLOCK_MONOTONIC
-                else:
-                    _clockid = 1  # CLOCK_MONOTONIC
+            return _time
 
-                tv = struct_tv()
-
-                def _time():
-                    if _clock_gettime(ctypes.c_long(_clockid),
-                                      ctypes.pointer(tv)) != 0:
-                        _ernno = ctypes.get_errno()
-                        raise OSError(_ernno, strerror(_ernno))
-                    return tv.tv_sec + (tv.tv_usec * 0.000000001)
-
-                return _time
-
-            _default_time = _libc_clock_gettime_wrapper()  # noqa: F811
-
-        _libc.usleep.argtypes = [ctypes.c_ulong]
-        _libc_usleep = _libc.usleep
-
-        def _usleep(microseconds, obj=None):
-            _libc_usleep(int(microseconds))
+        _default_time = _libc_clock_gettime_wrapper()  # noqa: F811
 
 except (OSError, ImportError, AttributeError):
     # OSError: if the libc cannot be read (like with buildbot: invalid ELF
     # header)
-
-    def _usleep(microseconds, obj=None):
-        time.sleep(microseconds / 1000000.)
+    pass
 
 
 class ClockBaseBehavior(object):
@@ -602,15 +565,9 @@ class ClockBaseBehavior(object):
     _sleep_time = 0
     _duration_ts0 = 0
 
-    MIN_SLEEP = 0.005
-    '''The minimum time to sleep. If the remaining time is less than this,
-    the event loop will continue.
-    '''
-    SLEEP_UNDERSHOOT = MIN_SLEEP - 0.001
-
     _async_lib = None
 
-    _async_wait_for = None
+    _async_wait_readable = None
 
     frame_source = None
     '''What paces the frames: the display. A window sets it, and every
@@ -626,6 +583,13 @@ class ClockBaseBehavior(object):
       is shown, on a clock of the display's own, and the time from one
       refresh to the next. ``None`` if none came within `timeout` seconds
       (the display sleeps).
+    - ``fileno()`` and ``take_frame()``, for a loop that has other things to
+      run while it waits (:meth:`async_idle`): a file descriptor that has
+      something to read once a refresh has come, and the refresh that came
+      since the last call, as ``wait_frame`` returns it, or ``None``,
+      without waiting.
+    - ``interrupt()``: ends a wait for the next refresh now, with none. From
+      any thread.
 
     ``dt`` is then the time between the two frames on the display. ``maxfps``
     stays a limit: lower than the display's rate, refreshes are skipped.
@@ -645,7 +609,6 @@ class ClockBaseBehavior(object):
         self.init_async_lib(async_lib)
         super(ClockBaseBehavior, self).__init__(**kwargs)
         self._duration_ts0 = self._start_tick = self._last_tick = self.time()
-        self._frame_deadline = self._last_tick
         self._max_fps = float(Config.getint('graphics', 'maxfps'))
 
     def init_async_lib(self, lib):
@@ -662,18 +625,36 @@ class ClockBaseBehavior(object):
                 Can be one of, `"asyncio"` when the standard library asyncio
                 should be used, or `"trio"` if the trio library should be used.
         """
+        # `_async_wait_readable(fd, timeout)`: whether `fd` has something to
+        # read within `timeout` seconds, the other tasks running meanwhile.
         if lib == 'trio':
             import trio
             self._async_lib = trio
 
-            async def wait_for(coro, t):
-                with trio.move_on_after(t):
-                    await coro
-            self._async_wait_for = wait_for
+            async def wait_readable(fd, timeout):
+                with trio.move_on_after(timeout) as scope:
+                    await trio.lowlevel.wait_readable(fd)
+                return not scope.cancelled_caught
+            self._async_wait_readable = wait_readable
         elif lib == 'asyncio':
             import asyncio
             self._async_lib = asyncio
-            self._async_wait_for = asyncio.wait_for
+
+            async def wait_readable(fd, timeout):
+                loop = asyncio.get_running_loop()
+                readable = loop.create_future()
+
+                def told():
+                    if not readable.done():
+                        readable.set_result(True)
+                loop.add_reader(fd, told)
+                try:
+                    return await asyncio.wait_for(readable, timeout)
+                except asyncio.TimeoutError:
+                    return False
+                finally:
+                    loop.remove_reader(fd)
+            self._async_wait_readable = wait_readable
         else:
             raise ValueError('async library {} not recognized'.format(lib))
 
@@ -701,91 +682,86 @@ class ClockBaseBehavior(object):
         '''
         return self._frames_displayed
 
-    def usleep(self, microseconds):
-        '''Sleeps for the number of microseconds.
-        '''
-        pass
-
     def idle(self):
-        '''(internal) waits here until the next frame.
+        '''(internal) waits here until the next frame: for the next refresh
+        of the display (:attr:`frame_source`), when there is one.
         '''
         source = self.frame_source
         if source is not None and source.active:
-            return self._idle_frame_source(source)
+            last = self._frame_timestamp
+            while True:
+                frame = self._wait_frame(source, self.FRAME_SOURCE_TIMEOUT)
+                if frame is None or not self._skips_refresh(frame, last):
+                    return self._start_frame(frame, last)
         # No display to wait for, and nothing else is waited for: the frame
         # is made now.
-        self._frame_timestamp = None
-        current = self.time()
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        return current
+        return self._start_frame(None, None)
 
-    def _idle_frame_source(self, source):
-        # The display paces the frames: wait for its next refresh. Nothing
-        # sleeps here; the wait is the source's.
+    async def async_idle(self):
+        '''(internal) async version of :meth:`idle`: the other tasks run
+        while the next refresh is waited for.
+        '''
+        source = self.frame_source
+        if source is not None and source.active:
+            last = self._frame_timestamp
+            while True:
+                frame = await self._async_wait_frame(
+                    source, self.FRAME_SOURCE_TIMEOUT)
+                if frame is None or not self._skips_refresh(frame, last):
+                    return self._start_frame(frame, last)
+        # No display to wait for: the other tasks get their turn, and the
+        # frame is made.
+        await self._async_lib.sleep(0)
+        return self._start_frame(None, None)
+
+    def _frame_wait_time(self, limit):
+        # How long the wait for the next refresh may take: `limit` seconds
+        # at most.
+        return limit
+
+    def _wait_frame(self, source, limit):
+        return source.wait_frame(self._frame_wait_time(limit))
+
+    async def _async_wait_frame(self, source, limit):
+        # A loop with other tasks to run cannot stay in wait_frame(): it
+        # waits for the source's file descriptor.
+        timeout = self._frame_wait_time(limit)
+        frame = source.take_frame()
+        if frame is None and timeout > 0:
+            if await self._async_wait_readable(source.fileno(), timeout):
+                frame = source.take_frame()
+        else:
+            # Nothing was waited for; the other tasks still get their turn
+            # at every frame.
+            await self._async_lib.sleep(0)
+        return frame
+
+    def _skips_refresh(self, frame, last):
+        # maxfps is below the display's rate: refreshes go by.
         fps = self._max_fps
-        last = self._frame_timestamp
-        timestamp = None
-        while True:
-            frame = source.wait_frame(self.FRAME_SOURCE_TIMEOUT)
-            if frame is None:
-                # The display refreshes nothing: this frame has no refresh
-                # of its own.
-                timestamp = None
-                break
-            timestamp, period = frame
-            # maxfps is below the display's rate: let refreshes go by.
-            if fps > 0 and last is not None and \
-                    0 <= timestamp - last < 1 / fps - period / 2:
-                continue
-            break
+        timestamp, period = frame
+        return fps > 0 and last is not None and \
+            0 <= timestamp - last < 1 / fps - period / 2
 
+    def _start_frame(self, frame, last):
+        # `frame`: the refresh the frame is made for, None when it has none
+        # of its own. `last`: the timestamp of the refresh before.
         current = self.time()
         measured = current - self._last_tick
         # The time between the two frames on the display, which is what an
         # animation has to advance by. Our own when the two do not belong
         # together: the first frame, or after a pause.
         dt = measured
-        if last is not None and timestamp is not None and \
-                timestamp > last and \
-                abs(timestamp - last - measured) <= 2 * period:
-            dt = timestamp - last
+        timestamp = None
+        if frame is not None:
+            timestamp, period = frame
+            if last is not None and timestamp > last and \
+                    abs(timestamp - last - measured) <= 2 * period:
+                dt = timestamp - last
         self._frame_timestamp = timestamp
         self._dt = dt
         self._last_tick = current
         return current
-
-    async def async_idle(self):
-        '''(internal) async version of :meth:`idle`.
-        '''
-        fps = self._max_fps
-        if fps > 0:
-            deadline = self._next_frame_deadline(fps)
-            sleeptime = deadline - self.time()
-            if sleeptime <= 0:
-                await self._async_lib.sleep(0)
-            while sleeptime > 0:
-                await self._async_lib.sleep(sleeptime)
-                sleeptime = deadline - self.time()
-        else:
-            await self._async_lib.sleep(0)
-
-        current = self.time()
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        return current
-
-    def _next_frame_deadline(self, fps):
-        # Deadlines advance by whole frames, so oversleeping in one frame
-        # doesn't delay the following ones. When the loop falls further
-        # behind (slow frames, a pause, or a maxfps change), start over.
-        period = 1 / fps
-        now = self.time()
-        deadline = self._frame_deadline + period
-        if not now - period / 3 <= deadline <= now + period:
-            deadline = now
-        self._frame_deadline = deadline
-        return deadline
 
     def tick(self):
         '''Advance the clock to the next step. Must be called every frame.
@@ -884,8 +860,12 @@ class ClockBaseInterruptBehavior(ClockBaseBehavior):
 
     interupt_next_only = False
     _event = None
-    _async_event = None
     _get_min_timeout_func = None
+
+    # A wait for the display's next refresh is going on, and the time at
+    # which it ends by itself, at the latest.
+    _frame_waited = False
+    _frame_wait_ends = 0
 
     def __init__(self, interupt_next_only=False, **kwargs):
         super(ClockBaseInterruptBehavior, self).__init__(**kwargs)
@@ -893,108 +873,72 @@ class ClockBaseInterruptBehavior(ClockBaseBehavior):
         self.interupt_next_only = interupt_next_only
         self._get_min_timeout_func = self.get_min_timeout
 
-    def init_async_lib(self, lib):
-        super(ClockBaseInterruptBehavior, self).init_async_lib(lib)
-        if lib == 'trio':
-            import trio
-            self._async_event = trio.Event()
-            # we don't know if this is called after things have already been
-            # scheduled, so don't delay for a full frame before processing
-            # events
-            self._async_event.set()
-        elif lib == 'asyncio':
-            import asyncio
-            self._async_event = asyncio.Event()
-            self._async_event.set()
-
-    def usleep(self, microseconds):
-        self._event.clear()
-        self._event.wait(microseconds / 1000000.)
-
-    async def async_usleep(self, microseconds):
-        self._async_event.clear()
-        await self._async_wait_for(
-            self._async_event.wait(), microseconds / 1000000.)
-
     def on_schedule(self, event):
-        fps = self._max_fps
-        if not fps:
-            return
-
+        # On the thread that schedules. What has to be called before the
+        # wait for the display ends by itself, ends that wait.
+        waited = self._frame_waited
         if not event.timeout or (
-                not self.interupt_next_only and event.timeout <=
-                1 / fps -  # remaining time
-                (self.time() - self._last_tick) +  # elapsed time
-                4 / 5. * self.get_resolution()):  # resolution fudge factor
+                waited and not self.interupt_next_only and
+                self.time() + event.timeout < self._frame_wait_ends):
             self._event.set()
-            if self._async_event:
-                self._async_event.set()
+            if waited:
+                source = self.frame_source
+                if source is not None:
+                    source.interrupt()
 
     def idle(self):
-        fps = self._max_fps
-        event = self._event
-        resolution = self.get_resolution()
-        if fps > 0:
-            done, sleeptime = self._check_ready(
-                fps, resolution, 4 / 5. * resolution, event)
-            if not done:
-                event.wait(sleeptime)
-
-        current = self.time()
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        event.clear()
+        current = super(ClockBaseInterruptBehavior, self).idle()
         # anything scheduled from now on, if scheduled for the upcoming frame
-        # will cause a timeout of the event on the next idle due to on_schedule
-        # `self._last_tick = current` must happen before clear, otherwise the
-        # on_schedule computation is wrong when exec between the clear and
-        # the `self._last_tick = current` bytecode.
+        # will end the wait of the next idle due to on_schedule.
+        # `self._last_tick = current` must happen before clear, which
+        # super().idle() has done.
+        self._event.clear()
         return current
 
     async def async_idle(self):
-        fps = self._max_fps
-        event = self._async_event
-        resolution = self.get_resolution()
-        if fps > 0:
-            done, sleeptime = self._check_ready(
-                fps, resolution, 4 / 5. * resolution, event)
-            if not done:
-                await self._async_wait_for(event.wait(), sleeptime)
-            else:
-                await self._async_lib.sleep(0)
-        else:
-            await self._async_lib.sleep(0)
-
-        current = self.time()
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        event.clear()
-        # anything scheduled from now on, if scheduled for the upcoming frame
-        # will cause a timeout of the event on the next idle due to on_schedule
-        # `self._last_tick = current` must happen before clear, otherwise the
-        # on_schedule computation is wrong when exec between the clear and
-        # the `self._last_tick = current` bytecode.
+        current = await super(ClockBaseInterruptBehavior, self).async_idle()
+        self._event.clear()
         return current
 
-    def _check_ready(self, fps, min_sleep, undershoot, event):
-        if event.is_set():
-            return True, 0
+    def _frame_wait_time(self, limit):
+        # Until the next event is to be called, and not at all when one is
+        # to be called now. The order matters: on_schedule(), on another
+        # thread, has to see the wait before the events are looked at here.
+        now = self.time()
+        self._frame_wait_ends = now + limit
+        self._frame_waited = True
+        if self._event.is_set():
+            return 0
 
         t = self._get_min_timeout_func()
         if not t:
-            return True, 0
+            return 0
 
         if not self.interupt_next_only:
-            curr_t = self.time()
-            sleeptime = min(1 / fps - (curr_t - self._last_tick), t - curr_t)
-        else:
-            sleeptime = 1 / fps - (self.time() - self._last_tick)
-        return sleeptime - undershoot <= min_sleep, sleeptime - undershoot
+            # An event is called from a resolution before its time on.
+            limit = min(
+                limit, max(t - now - 4 / 5. * self.get_resolution(), 0))
+        return limit
+
+    def _wait_frame(self, source, limit):
+        try:
+            return super(ClockBaseInterruptBehavior, self)._wait_frame(
+                source, limit)
+        finally:
+            self._frame_waited = False
+
+    async def _async_wait_frame(self, source, limit):
+        try:
+            return await super(
+                ClockBaseInterruptBehavior, self)._async_wait_frame(
+                    source, limit)
+        finally:
+            self._frame_waited = False
 
 
 class ClockBaseInterruptFreeBehavior(ClockBaseInterruptBehavior):
-    '''A base class for the clock that interrupts the sleep interval for
-    free events.
+    '''A base class for the clock that interrupts the wait for the next
+    frame for free events.
     '''
 
     def __init__(self, **kwargs):
@@ -1014,14 +958,7 @@ class ClockBase(ClockBaseBehavior, CyClockBase):
     '''The ``default`` kivy clock. See module for details.
     '''
 
-    _sleep_obj = None
-
-    def __init__(self, **kwargs):
-        super(ClockBase, self).__init__(**kwargs)
-        self._sleep_obj = _get_sleep_obj()
-
-    def usleep(self, microseconds):
-        _usleep(microseconds, self._sleep_obj)
+    pass
 
 
 class ClockBaseInterrupt(ClockBaseInterruptBehavior, CyClockBase):
@@ -1044,89 +981,35 @@ class ClockBaseFreeInterruptOnly(
     '''The ``free_only`` kivy clock. See module for details.
     '''
 
-    def idle(self):
-        fps = self._max_fps
-        current = self.time()
-        event = self._event
-        if fps > 0:
-            min_sleep = self.get_resolution()
-            usleep = self.usleep
-            undershoot = 4 / 5. * min_sleep
-            min_t = self.get_min_free_timeout
-            interupt_next_only = self.interupt_next_only
+    # The frame waits for the display. A free event is called when it is
+    # due, between two frames, and the wait goes on.
 
-            sleeptime = 1 / fps - (current - self._last_tick)
-            while sleeptime - undershoot > min_sleep:
-                if event.is_set():
-                    do_free = True
-                else:
-                    t = min_t()
-                    if not t:
-                        do_free = True
-                    elif interupt_next_only:
-                        do_free = False
-                    else:
-                        sleeptime = min(sleeptime, t - current)
-                        do_free = sleeptime - undershoot <= min_sleep
+    def _wait_frame(self, source, limit):
+        gives_up = self.time() + limit
+        while True:
+            frame = super(ClockBaseFreeInterruptOnly, self)._wait_frame(
+                source, max(gives_up - self.time(), 0))
+            if frame is not None:
+                return frame
+            current = self.time()
+            self._event.clear()
+            self._process_free_events(current)
+            if current >= gives_up:
+                return None
 
-                if do_free:
-                    event.clear()
-                    self._process_free_events(current)
-                else:
-                    event.wait(sleeptime - undershoot)
-                current = self.time()
-                sleeptime = 1 / fps - (current - self._last_tick)
-
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        event.clear()  # this needs to stay after _last_tick
-        return current
-
-    async def async_idle(self):
-        fps = self._max_fps
-        current = self.time()
-        event = self._async_event
-        if fps > 0:
-            min_sleep = self.get_resolution()
-            usleep = self.usleep
-            undershoot = 4 / 5. * min_sleep
-            min_t = self.get_min_free_timeout
-            interupt_next_only = self.interupt_next_only
-
-            sleeptime = 1 / fps - (current - self._last_tick)
-            slept = False
-            while sleeptime - undershoot > min_sleep:
-                if event.is_set():
-                    do_free = True
-                else:
-                    t = min_t()
-                    if not t:
-                        do_free = True
-                    elif interupt_next_only:
-                        do_free = False
-                    else:
-                        sleeptime = min(sleeptime, t - current)
-                        do_free = sleeptime - undershoot <= min_sleep
-
-                if do_free:
-                    event.clear()
-                    self._process_free_events(current)
-                else:
-                    slept = True
-                    await self._async_wait_for(
-                        event.wait(), sleeptime - undershoot)
-                current = self.time()
-                sleeptime = 1 / fps - (current - self._last_tick)
-
-            if not slept:
-                await self._async_lib.sleep(0)
-        else:
-            await self._async_lib.sleep(0)
-
-        self._dt = current - self._last_tick
-        self._last_tick = current
-        event.clear()  # this needs to stay after _last_tick
-        return current
+    async def _async_wait_frame(self, source, limit):
+        gives_up = self.time() + limit
+        while True:
+            frame = await super(
+                ClockBaseFreeInterruptOnly, self)._async_wait_frame(
+                    source, max(gives_up - self.time(), 0))
+            if frame is not None:
+                return frame
+            current = self.time()
+            self._event.clear()
+            self._process_free_events(current)
+            if current >= gives_up:
+                return None
 
 
 def mainthread(func):

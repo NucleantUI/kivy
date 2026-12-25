@@ -277,6 +277,14 @@ class _DisplayFrames:
     def wait_frame(self, timeout):
         return _native.wait_frame(timeout)
 
+    def interrupt(self):
+        _native.interrupt_frame_wait()
+
+    def fileno(self):
+        return _native.frame_fileno()
+
+    def take_frame(self):
+        return _native.take_frame()
 
 
 class VulkanMotionEvent(MotionEvent):

@@ -652,6 +652,15 @@ def display(native):
     _window_vulkan.wait_frame(0)
 
 
+def display_clock():
+    # A clock of the default kind on the display of the windows, whichever
+    # kind the application's own is (KIVY_CLOCK).
+    from kivy.clock import Clock, ClockBase
+    clock = ClockBase()
+    clock.frame_source = Clock.frame_source
+    return clock
+
+
 def test_native_display_clocks_the_window_shown_or_not(native):
     # The window is hidden in a test run. It is still on a display, and that
     # display's refreshes are its frames: nothing sleeps towards maxfps.
@@ -672,15 +681,110 @@ def test_native_display_clocks_the_window_shown_or_not(native):
         if rate:
             assert period == pytest.approx(1 / rate, rel=.2)
 
-    slept = []
+    clock = display_clock()
+    clock.idle()            # the refreshes waited for above went by
+    clock.idle()
+    start = time.perf_counter()
+    for _ in range(4):
+        clock.idle()
+        assert clock.frametime == pytest.approx(period, rel=.2)
+    assert time.perf_counter() - start == pytest.approx(4 * period, rel=.3)
+
+
+def test_native_async_loop_is_clocked_by_the_display_too(native):
+    # An async loop cannot stay in wait_frame(): its other tasks have to
+    # run. The refreshes reach it through a file descriptor.
+    import asyncio
+    from kivy.core.window import _window_vulkan
+    storage = native._win
+    assert storage.frame_sync
+    rate = storage.get_refresh_rate()
+    if not _window_vulkan.wait_frame(1):
+        pytest.skip('the display refreshes nothing (it sleeps)')
+    clock = display_clock()
+    turns = 0
+
+    async def other():
+        nonlocal turns
+        while True:
+            await asyncio.sleep(.001)
+            turns += 1
+
+    async def run():
+        task = asyncio.ensure_future(other())
+        await clock.async_idle()
+        await clock.async_idle()
+        start = time.perf_counter()
+        dts = []
+        for _ in range(6):
+            await clock.async_idle()
+            dts.append(clock.frametime)
+        task.cancel()
+        return dts, time.perf_counter() - start
+
     with mock.patch.object(
-            Clock.__class__, 'usleep',
-            lambda self, microseconds: slept.append(microseconds)):
-        Clock.tick()        # the refreshes waited for above went by
-        for _ in range(4):
-            Clock.tick()
-            assert Clock.frametime == pytest.approx(period, rel=.2)
-    assert slept == []
+            _window_vulkan, 'wait_frame',
+            side_effect=AssertionError('the loop must not stay in it')):
+        dts, took = asyncio.run(run())
+    period = 1 / rate if rate else dts[0]
+    assert dts == [pytest.approx(period, rel=.2)] * 6
+    assert took == pytest.approx(6 * period, rel=.3)
+    # The other task ran all the while.
+    assert turns > 6
+
+
+def test_native_refreshes_through_a_file_descriptor(native, display):
+    import select
+    storage = native._win
+    fd = display.frame_fileno()
+    assert fd >= 0
+    display.take_frame()
+
+    def readable(timeout=0):
+        return bool(select.select([fd], [], [], timeout)[0])
+
+    assert not readable()
+    assert display.take_frame() is None
+
+    # A refresh: something to read, until it is taken.
+    storage.test_event('frame', .25)
+    assert readable(1)
+    timestamp, period = display.take_frame()
+    assert period == pytest.approx(.25)
+    assert timestamp > 0
+    assert not readable()
+    assert display.take_frame() is None
+    display.wait_frame(0)
+
+    # An interrupt: something to read, and no refresh.
+    display.interrupt_frame_wait()
+    assert readable(1)
+    assert display.take_frame() is None
+    assert not readable()
+
+
+def test_native_wait_for_a_refresh_can_be_interrupted(native, display):
+    import threading
+    storage = native._win
+
+    # From another thread, while the wait goes on.
+    timer = threading.Timer(.05, display.interrupt_frame_wait)
+    timer.start()
+    start = time.perf_counter()
+    assert display.wait_frame(2) is None
+    waited = time.perf_counter() - start
+    timer.join()
+    assert .03 < waited < 1
+
+    # Before the wait: it is the next one that ends at once.
+    display.interrupt_frame_wait()
+    start = time.perf_counter()
+    assert display.wait_frame(2) is None
+    assert time.perf_counter() - start < .5
+
+    # And only that one.
+    storage.test_event('frame', .25, .05)
+    assert display.wait_frame(2) is not None
 
 
 def test_native_window_follows_its_display_whatever_vsync_says(native):
@@ -744,6 +848,8 @@ def test_native_clock_is_ticked_by_the_display(native, display):
     storage = native._win
     source = Clock.frame_source
     assert source is not None and source.active
+    clock = display_clock()
+    clock._max_fps = 0.
 
     frames = []
     wait_frame = source.wait_frame
@@ -753,22 +859,19 @@ def test_native_clock_is_ticked_by_the_display(native, display):
         return frames[-1]
 
     source.wait_frame = recording
-    old_fps = Clock._max_fps
-    Clock._max_fps = 0.
     try:
         storage.test_event('frame', 1 / 60, .02)
-        Clock.tick()
+        clock.idle()
         storage.test_event('frame', 1 / 60, .02)
         start = time.perf_counter()
-        Clock.tick()
+        clock.idle()
         waited = time.perf_counter() - start
     finally:
-        Clock._max_fps = old_fps
         del source.wait_frame
     assert len(frames) == 2 and None not in frames
     assert .01 < waited < 1
     # The time between the two frames on the display, not our own.
-    assert Clock.frametime == frames[1][0] - frames[0][0]
+    assert clock.frametime == frames[1][0] - frames[0][0]
 
 
 def test_native_refresh_during_a_live_resize_draws_a_frame(native, display):

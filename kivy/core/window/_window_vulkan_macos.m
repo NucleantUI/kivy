@@ -14,9 +14,13 @@
 #import <QuartzCore/CADisplayLink.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <fcntl.h>
 #include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "_window_vulkan_implem.h"
 
@@ -287,6 +291,9 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 @property(nonatomic) BOOL frameSync;
 @property(nonatomic, strong) id displayLink;
 @property(nonatomic, strong) NSScreen *linkedScreen;
+/* A second link of the same screen, on the teller's thread (see
+   kvw_frame_fd()). */
+@property(nonatomic, strong) id toldLink;
 @property(nonatomic) kvw_frame_callback frameCallback;
 @property(nonatomic) void *frameUserdata;
 @property(nonatomic) BOOL testTicks;
@@ -317,6 +324,89 @@ static BOOL g_waiting_frame = NO;
 /* An event is being handled: a loop of the system's own may be running. */
 static BOOL g_dispatching = NO;
 static BOOL g_in_frame_callback = NO;
+/* kvw_interrupt_frame_wait() was called. */
+static atomic_bool g_wait_interrupted = false;
+
+/* Makes a wait in the system's queue return. From any thread. */
+static void kvw_post_wake(void) {
+    @autoreleasepool {
+        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:0
+                                       windowNumber:0
+                                            context:nil
+                                            subtype:KVW_SUBTYPE_WAKE
+                                              data1:0
+                                              data2:0];
+        [NSApp postEvent:wake atStart:YES];
+    }
+}
+
+/* MARK: - Refreshes told without waiting */
+
+/* For a loop that cannot stay in kvw_wait_frame() (see kvw_frame_fd()): a
+   thread of its own, the teller's, takes the refreshes from a second link
+   of each screen and says so through a pipe. The main thread's links are
+   of no use for that: they tell nothing while its run loop does not run. */
+@interface KVWRefreshTeller : NSObject
+- (void)fired:(CADisplayLink *)link API_AVAILABLE(macos(14.0));
+@end
+
+static KVWRefreshTeller *g_teller = nil;
+static CFRunLoopRef g_teller_loop = NULL;
+static int g_told_fds[2] = {-1, -1};
+/* Guards the three below and what is in the pipe. */
+static os_unfair_lock g_told_lock = OS_UNFAIR_LOCK_INIT;
+/* The last refresh told, until kvw_take_frame() has given it. */
+static kvw_frame g_told_frame;
+static BOOL g_told_new = NO;
+/* The refresh a frame was last made for (see g_frame_taken). */
+static double g_told_taken = 0;
+
+static void kvw_told_signal(void) {
+    char byte = 1;
+    if (g_told_fds[1] >= 0) (void)write(g_told_fds[1], &byte, 1);
+}
+
+static void kvw_tell(kvw_frame frame) {
+    if (g_told_fds[1] < 0) return;
+    os_unfair_lock_lock(&g_told_lock);
+    /* Told already, by another window on the same display. */
+    double told = g_told_new ? g_told_frame.timestamp : g_told_taken;
+    if (frame.timestamp > told + frame.period / 4) {
+        g_told_frame = frame;
+        g_told_new = YES;
+        kvw_told_signal();
+    }
+    os_unfair_lock_unlock(&g_told_lock);
+}
+
+/* Runs `block` on the teller's thread and waits for it: the links on that
+   thread's run loop are only touched there. */
+static void kvw_on_teller(void (^block)(void)) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    CFRunLoopPerformBlock(g_teller_loop, kCFRunLoopDefaultMode, ^{
+        @autoreleasepool {
+            block();
+        }
+        dispatch_semaphore_signal(done);
+    });
+    CFRunLoopWakeUp(g_teller_loop);
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+}
+
+@implementation KVWRefreshTeller
+- (void)fired:(CADisplayLink *)link {
+    @autoreleasepool {
+        kvw_frame frame;
+        frame.timestamp = link.targetTimestamp;
+        frame.period = link.targetTimestamp - link.timestamp;
+        if (frame.period <= 0) frame.period = link.duration;
+        kvw_tell(frame);
+    }
+}
+@end
 
 @implementation KVWWindow
 
@@ -616,9 +706,15 @@ static int kvw_button(NSEvent *event) {
     if (@available(macOS 14.0, *)) {
         NSScreen *screen = nil;
         if (self.frameSync) screen = self.window.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-        if (screen == self.linkedScreen && (self.displayLink != nil) == (screen != nil)) return;
+        BOOL told = screen != nil && g_teller != nil;
+        if (screen == self.linkedScreen && (self.displayLink != nil) == (screen != nil) &&
+            (self.toldLink != nil) == told)
+            return;
         [(CADisplayLink *)self.displayLink invalidate];
         self.displayLink = nil;
+        CADisplayLink *old = self.toldLink;
+        self.toldLink = nil;
+        if (old) kvw_on_teller(^{ [old invalidate]; });
         self.linkedScreen = screen;
         if (!screen) return;
         CADisplayLink *link = [screen displayLinkWithTarget:self selector:@selector(displayLinkFired:)];
@@ -627,6 +723,12 @@ static int kvw_button(NSEvent *event) {
         /* The common modes: also while the system tracks the mouse. */
         [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         self.displayLink = link;
+        if (told) {
+            CADisplayLink *second = [screen displayLinkWithTarget:g_teller selector:@selector(fired:)];
+            second.paused = self.testTicks;
+            kvw_on_teller(^{ [second addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode]; });
+            self.toldLink = second;
+        }
     }
 }
 
@@ -648,6 +750,7 @@ static int kvw_button(NSEvent *event) {
 }
 
 - (void)refreshed:(kvw_frame)frame {
+    kvw_tell(frame);
     g_frame = frame;
     g_frame_ticked = YES;
     if (g_dispatching) {
@@ -661,16 +764,7 @@ static int kvw_button(NSEvent *event) {
         }
     } else if (g_waiting_frame) {
         /* Nothing else makes the wait in the system's queue return. */
-        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                           location:NSZeroPoint
-                                      modifierFlags:0
-                                          timestamp:0
-                                       windowNumber:0
-                                            context:nil
-                                            subtype:KVW_SUBTYPE_WAKE
-                                              data1:0
-                                              data2:0];
-        [NSApp postEvent:wake atStart:YES];
+        kvw_post_wake();
     }
 }
 
@@ -890,7 +984,7 @@ int kvw_wait_frame(double timeout, kvw_frame *frame) {
         g_waiting_frame = YES;
         @autoreleasepool {
             NSDate *until = [NSDate dateWithTimeIntervalSinceNow:timeout < 0 ? 0 : timeout];
-            while (!g_frame_ticked) {
+            while (!g_frame_ticked && !atomic_load(&g_wait_interrupted)) {
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
                                                     untilDate:until
                                                        inMode:NSDefaultRunLoopMode
@@ -904,11 +998,73 @@ int kvw_wait_frame(double timeout, kvw_frame *frame) {
         g_waiting_frame = NO;
         g_pumping = NO;
     }
+    atomic_store(&g_wait_interrupted, false);
     if (!g_frame_ticked) return 0;
     g_frame_ticked = NO;
     g_frame_taken = g_frame.timestamp;
     if (frame) *frame = g_frame;
     return 1;
+}
+
+void kvw_interrupt_frame_wait(void) {
+    atomic_store(&g_wait_interrupted, true);
+    kvw_told_signal();
+    kvw_post_wake();
+}
+
+int kvw_frame_fd(void) {
+    if (@available(macOS 14.0, *)) {
+        if (!g_teller) {
+            if (pipe(g_told_fds) != 0) {
+                g_told_fds[0] = g_told_fds[1] = -1;
+                return -1;
+            }
+            for (int end = 0; end < 2; end++) {
+                fcntl(g_told_fds[end], F_SETFL, fcntl(g_told_fds[end], F_GETFL) | O_NONBLOCK);
+                fcntl(g_told_fds[end], F_SETFD, FD_CLOEXEC);
+            }
+            dispatch_semaphore_t started = dispatch_semaphore_create(0);
+            NSThread *thread = [[NSThread alloc] initWithBlock:^{
+                @autoreleasepool {
+                    g_teller_loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+                    /* Something to wait on while no link is there. */
+                    [NSRunLoop.currentRunLoop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
+                }
+                dispatch_semaphore_signal(started);
+                while (true) CFRunLoopRun();
+            }];
+            thread.name = @"Kivy display refreshes";
+            thread.qualityOfService = NSQualityOfServiceUserInteractive;
+            [thread start];
+            dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
+            g_teller = [KVWRefreshTeller new];
+            for (KVWWindowState *state in kvw_windows()) [state followScreen];
+        }
+        return g_told_fds[0];
+    }
+    return -1;
+}
+
+int kvw_take_frame(kvw_frame *frame) {
+    int got = 0;
+    atomic_store(&g_wait_interrupted, false);
+    if (g_told_fds[0] < 0) return 0;
+    os_unfair_lock_lock(&g_told_lock);
+    char bytes[64];
+    while (read(g_told_fds[0], bytes, sizeof bytes) > 0) {
+    }
+    if (g_told_new) {
+        g_told_new = NO;
+        g_told_taken = g_told_frame.timestamp;
+        /* One whose frame is on the display already is too late to draw
+           for. */
+        if (g_told_frame.timestamp >= CACurrentMediaTime()) {
+            if (frame) *frame = g_told_frame;
+            got = 1;
+        }
+    }
+    os_unfair_lock_unlock(&g_told_lock);
+    return got;
 }
 
 void kvw_wait(double timeout) {
@@ -1421,9 +1577,18 @@ int kvw_window_test_event(kvw_window *window, const char *kind, double x, double
             /* The display's own refreshes stop: the test's are the only
                ones. */
             state.testTicks = a != 0;
-            if (@available(macOS 14.0, *)) ((CADisplayLink *)state.displayLink).paused = state.testTicks;
+            if (@available(macOS 14.0, *)) {
+                BOOL paused = state.testTicks;
+                ((CADisplayLink *)state.displayLink).paused = paused;
+                CADisplayLink *second = state.toldLink;
+                if (second) kvw_on_teller(^{ second.paused = paused; });
+            }
             g_frame_ticked = NO;
             g_frame_taken = 0;
+            os_unfair_lock_lock(&g_told_lock);
+            g_told_new = NO;
+            g_told_taken = 0;
+            os_unfair_lock_unlock(&g_told_lock);
             return 1;
         }
 
