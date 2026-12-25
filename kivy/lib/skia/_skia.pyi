@@ -79,7 +79,10 @@ def draw_text(
     """Clears `texture` and draws `runs` into it.
 
     A run is ``(text, x, y, color, outline_color, font)``: `x`, `y` is the
-    top left of its line box and the colors are rgba, straight alpha. A
+    top left of its line box and the colors are rgba, straight alpha. The
+    texels of a run's box that its ink leaves empty hold the run's color
+    (its outline's, when it has one) at alpha 0, so the text keeps its color
+    to the edge when the texture is sampled between its texels. A
     texture with no storage yet gets it, and one with mipmaps has them made
     from what was drawn. A region of a texture (what Kivy gives for mipmaps
     at a size that is no power of two) is drawn at its place in the texture

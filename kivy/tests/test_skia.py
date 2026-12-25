@@ -84,9 +84,10 @@ def font_of(label):
     return label._font()
 
 
-def shown(texture, background=(1, 1, 1, 1)):
+def shown(texture, background=(1, 1, 1, 1), offset=0):
     # The texture drawn the way a widget draws it, over `background`; rows
-    # from the top of what is shown.
+    # from the top of what is shown. With `offset` it is drawn that far
+    # off the pixels, so each pixel shown is between the texture's.
     from kivy.graphics import ClearBuffers, ClearColor, Color, Fbo, Rectangle
     width, height = texture.size
     fbo = Fbo(size=(width, height))
@@ -94,7 +95,8 @@ def shown(texture, background=(1, 1, 1, 1)):
         ClearColor(*background)
         ClearBuffers()
         Color(1, 1, 1, 1)
-        Rectangle(pos=(0, 0), size=(width, height), texture=texture)
+        Rectangle(
+            pos=(offset, offset), size=(width, height), texture=texture)
     fbo.draw()
     data = fbo.pixels
     row = width * 4
@@ -152,6 +154,45 @@ def test_antialiased_white_text_on_white_is_invisible():
     pixels = shown(label.texture)
     values = set(pixels.data)
     assert min(values) >= 254, sorted(values)[:5]
+
+
+def test_text_drawn_between_pixels_keeps_its_color_to_the_edge():
+    # Sampled between its texels, the ink is mixed with the texels beside
+    # it: they hold the text's color at no alpha, not black.
+    label = core_label(text='Hello, edges')
+    pixels = shown(label.texture, offset=0.5)
+    values = set(pixels.data)
+    assert min(values) >= 254, sorted(values)[:5]
+
+
+def test_each_run_has_its_own_color_around_its_ink():
+    from kivy.core.text.markup import MarkupLabel
+    label = MarkupLabel(
+        text='[color=ff0000]MMM[/color][color=00ff00]MMM[/color]',
+        font_size=32)
+    label.refresh()
+    middle = label.texture.width // 2
+    # Red text over red is not seen, nor green over green.
+    for color, columns in (
+            ((1, 0, 0, 1), range(0, middle - 2)),
+            ((0, 1, 0, 1), range(middle + 2, label.texture.width - 1))):
+        pixels = shown(label.texture, background=color, offset=0.5)
+        expected = tuple(int(value * 255) for value in color)
+        seen = {pixels.at(x, y) for x in columns
+                for y in range(pixels.height - 1)}
+        assert all(
+            abs(a - b) <= 1 for pixel in seen
+            for a, b in zip(pixel, expected)), sorted(seen)[:5]
+
+
+def test_an_outlined_run_has_the_outlines_color_around_it():
+    label = core_label(
+        text='Hi', color=(1, 0, 0, 1), outline_width=2,
+        outline_color=(0, 1, 0))
+    pixels = Pixels.of(label.texture)
+    empty = {pixels.at(x, y) for y in range(pixels.height)
+             for x in range(pixels.width) if not pixels.alpha(x, y)}
+    assert empty == {(0, 255, 0, 0)}
 
 
 def test_text_on_a_dark_background_has_no_dark_fringe():

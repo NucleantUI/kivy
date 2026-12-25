@@ -19,6 +19,8 @@
  *
  * Skia's pixels are premultiplied by their alpha and Kivy blends textures as
  * straight alpha, so every draw ends by dividing the color by the alpha.
+ * Where text leaves a texel empty it still gets the text's color, at alpha
+ * 0: sampled between texels, the text keeps its color to the edge.
  *
  * Main thread only.
  */

@@ -7,7 +7,9 @@
 #include "include/codec/SkCodec.h"
 #include "include/codec/SkEncodedOrigin.h"
 #include "include/core/SkCanvas.h"
-#include "include/core/SkColorFilter.h"
+#include "include/core/SkM44.h"
+#include "include/core/SkRect.h"
+#include "include/core/SkShader.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "include/core/SkFont.h"
@@ -180,19 +182,26 @@ Gpu *gpu() {
 /* MARK: - Drawing into a texture */
 
 /* Skia's pixels are premultiplied by alpha; Kivy blends its textures as
-   straight alpha. Applied to a layer as it is put down, with kSrc. */
-sk_sp<SkColorFilter> unpremultiply() {
-    static sk_sp<SkColorFilter> filter;
+   straight alpha. What was drawn (`ink`, premultiplied) is put into the
+   texture through this, with kSrc: the color divided by the alpha, and
+   where there is no ink `fill` at alpha 0. A texel beside the ink then
+   holds the ink's color too, and a texture sampled between its texels (a
+   label drawn half a pixel off, scaled or turned) keeps its color to the
+   edge in place of fading to black. */
+sk_sp<SkRuntimeEffect> straightAlpha() {
+    static sk_sp<SkRuntimeEffect> effect;
     static bool tried = false;
     if (!tried) {
         tried = true;
-        auto result = SkRuntimeEffect::MakeForColorFilter(SkString(
-            "half4 main(half4 color) {"
-            "    return color.a > 0.0 ? half4(color.rgb / color.a, color.a) : half4(0.0);"
-            "}"));
-        if (result.effect) filter = result.effect->makeColorFilter(nullptr);
+        effect = SkRuntimeEffect::MakeForShader(SkString(
+            "uniform shader ink;"
+            "uniform half3 fill;"
+            "half4 main(float2 at) {"
+            "    half4 color = ink.eval(at);"
+            "    return color.a > 0.0 ? half4(color.rgb / color.a, color.a) : half4(fill, 0.0);"
+            "}")).effect;
     }
-    return filter;
+    return effect;
 }
 
 /* Begins a draw into `texture` and returns its surface; endDraw follows. */
@@ -293,9 +302,10 @@ void ascentDescent(const SkFont &font, float *ascent, float *descent) {
 
 SkColor4f colorOf(const float rgba[4]) { return SkColor4f{rgba[0], rgba[1], rgba[2], rgba[3]}; }
 
-void drawRun(SkCanvas *canvas, const kvskia_text_run &run) {
+/* Draws `run` and returns its box: what its extents measure. */
+SkRect drawRun(SkCanvas *canvas, const kvskia_text_run &run) {
     SkFont font;
-    if (!run.utf8 || !makeFont(run.font, &font)) return;
+    if (!run.utf8 || !makeFont(run.font, &font)) return SkRect::MakeEmpty();
     float ascent, descent;
     ascentDescent(font, &ascent, &descent);
     const bool antialias = run.font.antialias != 0;
@@ -320,10 +330,12 @@ void drawRun(SkCanvas *canvas, const kvskia_text_run &run) {
     paint.setAntiAlias(antialias);
     canvas->drawSimpleText(run.utf8, run.length, SkTextEncoding::kUTF8, x, baseline, font, paint);
 
-    if (!run.font.underline && !run.font.strikethrough) return;
+    const float advance = font.measureText(run.utf8, run.length, SkTextEncoding::kUTF8);
+    const SkRect box =
+        SkRect::MakeXYWH(run.x, run.y, std::ceil(advance) + 2 * outline, ascent + descent + 2 * outline);
+    if (!run.font.underline && !run.font.strikethrough) return box;
     SkFontMetrics metrics;
     font.getMetrics(&metrics);
-    const float advance = font.measureText(run.utf8, run.length, SkTextEncoding::kUTF8);
     const float fallback = std::max(1.0f, run.font.size / 14);
     /* Whole rows, as SDL_ttf draws them. */
     auto bar = [&](float position, float thickness) {
@@ -346,6 +358,7 @@ void drawRun(SkCanvas *canvas, const kvskia_text_run &run) {
         const float thickness = hasThickness ? metrics.fStrikeoutThickness : fallback;
         bar(hasPosition ? metrics.fStrikeoutPosition : -ascent * 0.3f, thickness);
     }
+    return box;
 }
 
 /* MARK: - Images */
@@ -425,21 +438,46 @@ int kvskia_font_metrics(const kvskia_font *spec, int *ascent, int *descent) {
 
 int kvskia_draw_text(
     uint32_t texture, int width, int height, int mipmaps, const kvskia_text_run *runs, size_t count) {
-    sk_sp<SkColorFilter> straight = unpremultiply();
-    if (!straight) return fail("Skia could not compile its un-premultiply filter");
+    sk_sp<SkRuntimeEffect> straight = straightAlpha();
+    if (!straight) return fail("Skia could not compile its straight alpha shader");
     Drawer *drawer = beginDraw(texture, width, height);
     if (!drawer) return 0;
 
+    /* The runs are blended together off screen, premultiplied as Skia
+       draws. */
+    sk_sp<SkSurface> scratch = SkSurfaces::RenderTarget(
+        g_gpu->context.get(), skgpu::Budgeted::kYes,
+        SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+    if (!scratch) {
+        endDraw(texture, drawer, false);
+        return fail("Skia could not make the surface the text is drawn on");
+    }
+    scratch->getCanvas()->clear(SK_ColorTRANSPARENT);
+    std::vector<SkRect> boxes(count);
+    for (size_t index = 0; index < count; index++) boxes[index] = drawRun(scratch->getCanvas(), runs[index]);
+    sk_sp<SkShader> ink = scratch->makeImageSnapshot()->makeShader(SkSamplingOptions());
+
+    /* Then put into the texture in place of what it held: all of it, and
+       each run's box again with that run's own color around its ink (the
+       outline's, when it has one), as the SDL provider's runs come. */
     SkCanvas *canvas = drawer->surface->getCanvas();
     int saved = canvas->save();
     canvas->resetMatrix();
-    /* The runs are blended together in a layer; the layer replaces what
-       the texture held, color divided by alpha. */
-    SkPaint layer;
-    layer.setBlendMode(SkBlendMode::kSrc);
-    layer.setColorFilter(straight);
-    canvas->saveLayer(nullptr, &layer);
-    for (size_t index = 0; index < count; index++) drawRun(canvas, runs[index]);
+    auto put = [&](const SkRect &where, const float *fill) {
+        SkRuntimeShaderBuilder builder(straight);
+        builder.child("ink") = ink;
+        builder.uniform("fill") = SkV3{fill[0], fill[1], fill[2]};
+        SkPaint paint;
+        paint.setShader(builder.makeShader());
+        paint.setBlendMode(SkBlendMode::kSrc);
+        canvas->drawRect(where, paint);
+    };
+    const float none[3] = {0, 0, 0};
+    put(SkRect::MakeIWH(width, height), none);
+    for (size_t index = 0; index < count; index++) {
+        if (boxes[index].isEmpty()) continue;
+        put(boxes[index], runs[index].font.outline_width >= 0.5f ? runs[index].outline_color : runs[index].color);
+    }
     canvas->restoreToCount(saved);
 
     return endDraw(texture, drawer, mipmaps != 0) ? 1 : 0;
