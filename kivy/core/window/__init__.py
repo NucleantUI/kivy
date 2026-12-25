@@ -27,7 +27,7 @@ from kivy.properties import ListProperty, ObjectProperty, AliasProperty, \
 from kivy.utils import platform, pi_version
 from kivy.context import get_current_context
 from kivy.uix.behaviors import FocusBehavior
-from kivy.setupconfig import USE_SDL3
+from kivy.setupconfig import USE_SDL3, USE_VULKAN
 from kivy.graphics.transformation import Matrix
 from kivy.graphics.cgl import cgl_get_backend_name
 from kivy.graphics.context_instructions import BindTexture
@@ -1614,8 +1614,11 @@ class WindowBase(EventDispatcher):
             # if we get initialized more than once, then reload opengl state
             # after the second time.
             # XXX check how it's working on embed platform.
-            if platform == 'linux' or Window.__class__.__name__ == 'WindowSDL':
+            if platform == 'linux' or Window.__class__.__name__ in (
+                    'WindowSDL', 'WindowVulkan'):
                 # on linux, it's safe for just sending a resize.
+                # (WindowVulkan keeps its device, and so every GL object,
+                # for as long as the process lives.)
                 self.dispatch('on_pre_resize', *self.size)
 
             else:
@@ -2764,6 +2767,8 @@ window_impl = []
 
 if platform == 'linux' and (pi_version or 4) < 4:
     window_impl.append(make_provider_tuple('egl_rpi', all_providers, 'WindowEglRpi'))
+if USE_VULKAN:
+    window_impl.append(make_provider_tuple('vulkan', all_providers, 'WindowVulkan'))
 if USE_SDL3:
     window_impl.append(make_provider_tuple('sdl3', all_providers, 'WindowSDL'))
 if platform == 'linux':

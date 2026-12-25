@@ -858,6 +858,17 @@ VULKAN_PLATFORMS = {
         'needed': ['libMoltenVK.dylib', 'libshaderc_combined.a'],
         'rpath': '-Wl,-rpath,{}',
         'platform_source': 'vkgl_platform_apple.cpp',
+        # The native window (core/window/_window_vulkan.pyx): the file that
+        # implements _window_vulkan_implem.h here, and what it needs. A
+        # platform with no 'window_source' has the headless window only.
+        'window_source': 'core/window/_window_vulkan_macos.m',
+        'window_flags': {
+            'extra_compile_args': ['-fobjc-arc'],
+            'extra_link_args': [
+                '-framework', 'Cocoa',
+                '-framework', 'QuartzCore',
+                '-framework', 'IOKit'],
+        },
     },
 }
 
@@ -1686,6 +1697,15 @@ if c_options['use_vulkan']:
         base_flags, gl_flags_base, {
             'depends': ['graphics/vulkan_backend/vulkan_context.pxd'],
         })
+    # The native window. It links nothing of Vulkan: the surface is made by
+    # vulkan_context, from the address of what the window gives.
+    vulkan_window_source = VULKAN_PLATFORMS[platform].get('window_source')
+    if vulkan_window_source:
+        sources['core/window/_window_vulkan.pyx'] = merge(
+            base_flags, VULKAN_PLATFORMS[platform]['window_flags'], {
+                'depends': ['core/window/_window_vulkan_implem.h'],
+                'c_depends': [vulkan_window_source],
+            })
 
 if c_options['use_rpi_vidcore_lite']:
 

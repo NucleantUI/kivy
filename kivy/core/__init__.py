@@ -54,6 +54,7 @@ def _is_strict_mode():
 PROVIDER_CONFIGS = {
     'window': [
         ('egl_rpi', 'window_egl_rpi'),
+        ('vulkan', 'window_vulkan'),
         ('sdl3', 'window_sdl3'),
         ('x11', 'window_x11'),
     ],
@@ -110,6 +111,7 @@ PROVIDER_CONFIGS = {
         ('xsel', 'clipboard_xsel'),
         ('xclip', 'clipboard_xclip'),
         ('dbusklipper', 'clipboard_dbusklipper'),
+        ('vulkan', 'clipboard_vulkan'),
         ('sdl3', 'clipboard_sdl3'),
         ('dummy', 'clipboard_dummy'),
         ('gtk3', 'clipboard_gtk3'),

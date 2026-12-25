@@ -22,7 +22,7 @@ __all__ = ('ClipboardBase', 'Clipboard')
 from kivy import Logger
 from kivy.core import core_select_lib, get_provider_modules, make_provider_tuple
 from kivy.utils import platform
-from kivy.setupconfig import USE_SDL3
+from kivy.setupconfig import USE_SDL3, USE_VULKAN
 
 
 class ClipboardBase(object):
@@ -134,6 +134,14 @@ elif platform == 'linux':
 if USE_SDL3:
     _clipboards.append(make_provider_tuple(
         'sdl3', all_providers, 'ClipboardSDL3'
+    ))
+
+if USE_VULKAN:
+    # The clipboard of a Kivy built without SDL. After SDL's, so that a
+    # build with both behaves as it did. Skipped (ImportError) where the
+    # native window has no implementation.
+    _clipboards.append(make_provider_tuple(
+        'vulkan', all_providers, 'ClipboardVulkan'
     ))
 
 _clipboards.append(make_provider_tuple(

@@ -11,6 +11,10 @@ import pytest
 
 from kivy.base import EventLoop
 from kivy.tests.common import requires_graphics
+from kivy.setupconfig import USE_SDL3
+
+pytestmark = pytest.mark.skipif(
+    not USE_SDL3, reason='Kivy was built without the SDL3 window')
 
 # SDL3/SDL_scancode.h
 SDL_SCANCODE_AC_BACK = 282

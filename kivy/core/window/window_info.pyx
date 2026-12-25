@@ -109,3 +109,27 @@ cdef class WindowInfoAndroid:
 
     cdef void set_surface(self, void* surface):
         self.surface = <EGLSurface>surface
+
+
+def window_info_from_native(platform, uintptr_t window):
+    '''The window info of `platform` (a name of :data:`kivy.utils.platform`)
+    for a window given by the address of the system's own object: an
+    ``NSWindow`` on macOS, a ``UIWindow`` on iOS.
+
+    For the window providers that are not written against the types of a
+    platform, and so cannot fill a window info themselves. ``None`` for a
+    platform whose info is more than one handle.
+    '''
+    cdef WindowInfomacOS macos_info
+    cdef WindowInfoiOS ios_info
+    if not window:
+        return None
+    if platform == 'macosx':
+        macos_info = WindowInfomacOS()
+        macos_info.set_window(<void *>window)
+        return macos_info
+    if platform == 'ios':
+        ios_info = WindowInfoiOS()
+        ios_info.set_window(<void *>window)
+        return ios_info
+    return None
