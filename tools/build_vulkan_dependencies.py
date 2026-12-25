@@ -30,6 +30,7 @@
 #
 #     python tools/build_vulkan_dependencies.py
 #     python tools/build_vulkan_dependencies.py --only shaderc --arch x86_64
+#     python tools/build_vulkan_dependencies.py --only swiftshader
 #     python tools/build_vulkan_dependencies.py --platform ios
 #     python tools/build_vulkan_dependencies.py --platform android \
 #         --arch arm64-v8a
@@ -38,6 +39,11 @@
 #
 # ``KIVY_DEPS_ROOT`` (default ``./kivy-dependencies`` in the Kivy checkout) is
 # read from the environment when ``--deps-root`` is not given.
+#
+# SwiftShader, Vulkan on the CPU, is what Kivy draws with where there is no
+# GPU (``KIVY_VULKAN_DRIVER=swiftshader``): on a build machine, to run the
+# tests. It is a long build and nothing else needs it, so it is only built
+# when ``--only swiftshader`` asks for it.
 #
 # To add a platform or an architecture: add its row to ``PLATFORMS`` (and,
 # for the shortcut, its archives to ``NUCLEANT_ARCHIVES``). ``setup.py``
@@ -63,7 +69,8 @@ from pathlib import Path
 # -----------------------------------------------------------------------------
 # What is installed
 
-#: The upstream sources the libraries are built from: (repository, tag).
+#: The upstream sources the libraries are built from: (repository, tag or
+#: commit).
 #: The NucleantVulkan libraries behind ``--nucleant`` were built from the
 #: same tags.
 UPSTREAM = {
@@ -73,6 +80,11 @@ UPSTREAM = {
         'https://github.com/KhronosGroup/Vulkan-Loader', 'v1.4.334'),
     'Vulkan-Headers': (
         'https://github.com/KhronosGroup/Vulkan-Headers', 'v1.4.334'),
+    # It has no releases: the commit Skia m144 (build_skia_dependencies.py)
+    # pins and tests against.
+    'SwiftShader': (
+        'https://swiftshader.googlesource.com/SwiftShader',
+        '498a6f760dea6cdda0302406c49b8fbb09b9af92'),
 }
 
 #: Development shortcut (``--nucleant release``): the NucleantVulkan release
@@ -120,6 +132,9 @@ class Headers:
     sha256: str
     #: Where ``directories`` sit inside that archive.
     archive_root: str
+    #: Files of ``archive_root`` itself, in place of whole directories: they
+    #: go into the one directory named.
+    files: tuple = ()
 
 
 HEADERS = (
@@ -137,6 +152,17 @@ HEADERS = (
         sha256='d5c68b5de5d4c7859d9699054493e0a42a2a5eb21b425d63f7b7dd543db0d'
                '708',
         archive_root='shaderc-2024.3/libshaderc/include'),
+    # The vk* functions as pointers, filled from whichever Vulkan library
+    # is loaded when Kivy starts (kivy/lib/vkgl). Not newer than the Vulkan
+    # headers above: it names every function of its own version.
+    Headers(
+        directories=('volk',),
+        url='https://github.com/zeux/volk/archive/refs/tags/'
+            'vulkan-sdk-1.4.328.1.tar.gz',
+        sha256='8d6a4092d5de62d0c6290394cf81cf7a99e36875934b1b75d595e76d08fca'
+               'dd1',
+        archive_root='volk-vulkan-sdk-1.4.328.1',
+        files=('volk.h', 'volk.c')),
 )
 
 
@@ -203,11 +229,17 @@ class CMakeBuild:
     outputs: tuple = ()
     #: (directory in the source tree, directory in ``dist/include``).
     headers: tuple = ()
+    #: Built without being asked for. False: only when ``--only`` names it.
+    default: bool = True
+    #: Its cmake takes one architecture at a time: a universal macOS
+    #: library is then built once for each and joined with lipo.
+    one_arch: bool = False
 
     def describe(self):
-        return '{} from {} {} (cmake: {})'.format(
-            self.name, self.source, UPSTREAM[self.source][1],
-            ', '.join(self.targets))
+        return '{} from {} {} (cmake: {}){}'.format(
+            self.name, self.source, UPSTREAM[self.source][1][:12],
+            ', '.join(self.targets),
+            '' if self.default else ', only with --only ' + self.name)
 
 
 @dataclass(frozen=True)
@@ -262,6 +294,19 @@ VULKAN_LOADER = CMakeBuild(
         ('loader/libvulkan.so*', '{lib}'),
         ('loader/vulkan-1.lib', '{lib}'),
         ('loader/vulkan-1.dll', 'bin')))
+
+#: Vulkan on the CPU. Its JIT is the LLVM in its own tree, which is what
+#: makes the build long.
+SWIFTSHADER = CMakeBuild(
+    name='swiftshader', source='SwiftShader', targets=('vk_swiftshader',),
+    options=(
+        'SWIFTSHADER_BUILD_TESTS=OFF', 'SWIFTSHADER_BUILD_BENCHMARKS=OFF',
+        'SWIFTSHADER_WARNINGS_AS_ERRORS=OFF', 'REACTOR_BACKEND=LLVM'),
+    outputs=(
+        ('libvk_swiftshader.dylib', '{lib}'),
+        ('libvk_swiftshader.so', '{lib}'),
+        ('vk_swiftshader.dll', 'bin')),
+    default=False, one_arch=True)
 
 
 @dataclass(frozen=True)
@@ -319,6 +364,7 @@ PLATFORMS = {
                     'MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib',
                     'lib/libMoltenVK.dylib'),)),
             SHADERC_STATIC,
+            SWIFTSHADER,
         ),
         cmake_options=(
             'CMAKE_OSX_ARCHITECTURES={archs}',
@@ -364,7 +410,7 @@ PLATFORMS = {
             Bundle('vulkan-loader', files='*vulkan*'),
             Bundle('shaderc', files='*shaderc_shared*'),
         ),
-        builds=(VULKAN_LOADER, SHADERC_SHARED),
+        builds=(VULKAN_LOADER, SHADERC_SHARED, SWIFTSHADER),
         cmake_options=('CMAKE_POSITION_INDEPENDENT_CODE=ON',)),
     'windows': Platform(
         archs=('x86_64',),
@@ -374,7 +420,7 @@ PLATFORMS = {
             Bundle('vulkan-loader', files='*vulkan*'),
             Bundle('shaderc', files='*shaderc_shared*'),
         ),
-        builds=(VULKAN_LOADER, SHADERC_SHARED),
+        builds=(VULKAN_LOADER, SHADERC_SHARED, SWIFTSHADER),
         notes='Import libraries go to dist/lib, DLLs to dist/bin.'),
 }
 
@@ -556,13 +602,22 @@ def install_headers(job, brought=None):
         prefixes = tuple(
             '{}/{}/'.format(headers.archive_root, name)
             for name in directories)
+        wanted = {
+            '{}/{}'.format(headers.archive_root, name): name
+            for name in headers.files}
         count = 0
         with tarfile.open(archive) as tar:
             for member in tar:
-                if not member.isfile() or \
-                        not member.name.startswith(prefixes):
+                if not member.isfile():
                     continue
-                relative = member.name[len(headers.archive_root) + 1:]
+                if member.name in wanted:
+                    relative = '{}/{}'.format(
+                        directories[0], wanted[member.name])
+                elif not headers.files and \
+                        member.name.startswith(prefixes):
+                    relative = member.name[len(headers.archive_root) + 1:]
+                else:
+                    continue
                 target = inside(job.dist / 'include', relative)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src = tar.extractfile(member)
@@ -799,7 +854,6 @@ def build_cmake(job, build):
     url, ref = UPSTREAM[build.source]
     root = job.build_root / build.source
     source = root / 'src'
-    tree = root / 'build-{}-{}'.format(job.platform_name, job.arch or 'all')
     log_path = root / 'build.log'
     need_room(root)
 
@@ -814,38 +868,61 @@ def build_cmake(job, build):
             fetch_source(
                 pinned[path][0], pinned[path][1], source / path, log_path)
 
-    replaced = {
-        'arch': job.arch, 'archs': cmake_archs(job),
-        'ndk': os.environ.get('ANDROID_NDK_HOME', '')}
-    options = ['CMAKE_BUILD_TYPE=Release',
-               # Some of these projects still ask for a cmake older than
-               # the oldest the current one plays.
-               'CMAKE_POLICY_VERSION_MINIMUM=3.5']
-    options += [option.format(**replaced)
-                for option in job.platform.cmake_options]
-    options += list(build.options)
     if '{ndk}' in ''.join(job.platform.cmake_options) \
-            and not replaced['ndk']:
+            and not os.environ.get('ANDROID_NDK_HOME'):
         raise DependencyError('ANDROID_NDK_HOME is not set')
 
-    log('building {} ({})'.format(build.name, tree))
-    run(['cmake', '-S', source, '-B', tree, '-G', 'Ninja']
-        + ['-D' + option for option in options], root, log_path)
-    command = ['cmake', '--build', tree, '--target', *build.targets]
-    if job.jobs:
-        command += ['--parallel', str(job.jobs)]
-    run(command, root, log_path)
+    # One tree for every architecture asked for, unless the build's cmake
+    # takes them one at a time.
+    archs = [cmake_archs(job)]
+    if build.one_arch:
+        archs = archs[0].split(';')
+    trees = []
+    for arch in archs:
+        tree = root / 'build-{}-{}'.format(
+            job.platform_name, arch.replace(';', '-') or 'all')
+        replaced = {
+            'arch': job.arch, 'archs': arch,
+            'ndk': os.environ.get('ANDROID_NDK_HOME', '')}
+        options = ['CMAKE_BUILD_TYPE=Release',
+                   # Some of these projects still ask for a cmake older than
+                   # the oldest the current one plays.
+                   'CMAKE_POLICY_VERSION_MINIMUM=3.5']
+        options += [option.format(**replaced)
+                    for option in job.platform.cmake_options]
+        options += list(build.options)
 
-    if not copy_outputs(job, tree, build.outputs):
+        log('building {} ({})'.format(build.name, tree))
+        run(['cmake', '-S', source, '-B', tree, '-G', 'Ninja']
+            + ['-D' + option for option in options], root, log_path)
+        command = ['cmake', '--build', tree, '--target', *build.targets]
+        if job.jobs:
+            command += ['--parallel', str(job.jobs)]
+        run(command, root, log_path)
+        trees.append(tree)
+
+    first = len(job.copied)
+    if not copy_outputs(job, trees[0], build.outputs):
         raise DependencyError(
             '{} built nothing of {}'.format(
                 build.name, ', '.join(o[0] for o in build.outputs)))
+    if len(trees) > 1:
+        # What was copied is the first architecture's: each file is
+        # replaced by all of them in one.
+        installed = {target.name: target for target in job.copied[first:]}
+        for pattern, _ in build.outputs:
+            for found in sorted(trees[0].glob(pattern)):
+                relative = found.relative_to(trees[0])
+                run(['lipo', '-create',
+                     *[tree / relative for tree in trees],
+                     '-output', installed[found.name]], root, log_path)
     for directory, name in build.headers:
         target = job.dist / 'include' / name
         replace_tree(source / directory, target)
         job.note(target)
     if job.clean:
-        shutil.rmtree(tree)
+        for tree in trees:
+            shutil.rmtree(tree)
 
 
 def build_moltenvk(job, build):
@@ -884,7 +961,8 @@ def build_moltenvk(job, build):
 
 def build_from_source(job):
     builds = [build for build in job.platform.builds
-              if not job.only or build.name in job.only]
+              if build.name in job.only
+              or (not job.only and getattr(build, 'default', True))]
     unknown = set(job.only) - {build.name for build in job.platform.builds}
     if unknown:
         raise DependencyError(
@@ -935,6 +1013,7 @@ def print_platforms():
     print('upstream sources:')
     for name, (repository, tag) in UPSTREAM.items():
         print('    {} {} ({})'.format(name, tag, repository))
+    print('a build marked "only with --only" is left out unless asked for')
 
 
 def resolve_archs(platform_name, platform, asked):
