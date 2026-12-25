@@ -95,3 +95,6 @@ kivy/core/system_tray/_system_tray_sdl3.c
 kivy/core/image/_img_sdl3.cpp
 wheelhouse/
 /.vscode
+kivy/core/window/_window_vulkan.c
+kivy/graphics/vulkan_backend/*.cpp
+kivy/core/image/img_imageio.cpp
