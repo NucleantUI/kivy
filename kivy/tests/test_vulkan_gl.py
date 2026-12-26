@@ -16,16 +16,22 @@
 #
 #     KIVY_GL_BACKEND=vulkan KIVY_VULKAN_DRIVER=swiftshader pytest kivy/tests
 
+from __future__ import annotations
+
 import os
 import struct
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 
 from kivy.graphics import opengl as gl
 from kivy.graphics.cgl import cgl_get_initialized_backend_name, cgl_init
 from kivy.graphics.vulkan_backend import vulkan_context
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
 
 # Constants kivy.graphics.opengl doesn't export.
 GL_BGRA = 0x80E1
@@ -84,7 +90,7 @@ void main (void){
 '''
 
 
-def floats(*values):
+def floats(*values: float) -> bytes:
     return struct.pack('{}f'.format(len(values)), *values)
 
 
@@ -92,18 +98,20 @@ class KivyLikeClient:
     # Kivy's side of the table: a surface, and the calls Kivy's graphics
     # code makes to draw into it.
 
-    def __init__(self, width=64, height=64):
-        self.width = width
-        self.height = height
+    surface: vulkan_context.VulkanSurface
+
+    def __init__(self, width: int = 64, height: int = 64) -> None:
+        self.width: int = width
+        self.height: int = height
         self.surface = vulkan_context.VulkanSurface(width, height)
         self.surface.make_current()
         self.reset_state()
 
-    def close(self):
+    def close(self) -> None:
         gl.glUseProgram(0)
         self.surface.destroy()
 
-    def reset_state(self):
+    def reset_state(self) -> None:
         # One context serves every test: put back what a test may change.
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
         gl.glViewport(0, 0, self.width, self.height)
@@ -121,10 +129,10 @@ class KivyLikeClient:
             pass
 
     @property
-    def error(self):
+    def error(self) -> int:
         return gl.glGetError()
 
-    def compile(self, kind, source, expect=True):
+    def compile(self, kind: int, source: bytes, expect: bool = True) -> int:
         shader = gl.glCreateShader(kind)
         gl.glShaderSource(shader, source)
         gl.glCompileShader(shader)
@@ -133,7 +141,9 @@ class KivyLikeClient:
                 gl.glGetShaderInfoLog(shader, 4096)
         return shader
 
-    def kivy_program(self, vertex=KIVY_VERTEX, fragment=KIVY_FRAGMENT):
+    def kivy_program(
+            self, vertex: bytes = KIVY_VERTEX,
+            fragment: bytes = KIVY_FRAGMENT) -> int:
         # Kivy's default program, linked and in use.
         program = gl.glCreateProgram()
         gl.glAttachShader(program, self.compile(gl.GL_VERTEX_SHADER, vertex))
@@ -145,8 +155,9 @@ class KivyLikeClient:
         gl.glUseProgram(program)
         return program
 
-    def setup_projection(self, program, color=(1, 1, 1, 1), width=None,
-                         height=None):
+    def setup_projection(
+            self, program: int, color: Sequence[float] = (1, 1, 1, 1),
+            width: int | None = None, height: int | None = None) -> None:
         # Kivy's 2D setup: pixel coordinates, origin bottom-left.
         w = float(width or self.width)
         h = float(height or self.height)
@@ -162,7 +173,9 @@ class KivyLikeClient:
         gl.glUniform1f(location(program, b'opacity'), 1)
         gl.glUniform1i(location(program, b'texture0'), 0)
 
-    def texture(self, width, height, pixels, filter=gl.GL_NEAREST):
+    def texture(
+            self, width: int, height: int, pixels: Sequence[int],
+            filter: int = gl.GL_NEAREST) -> int:
         # A texture of `pixels` (RGBA rows, first row first) bound to unit
         #         0.
         name = gl.glGenTextures(1)[0]
@@ -179,8 +192,10 @@ class KivyLikeClient:
             gl.GL_UNSIGNED_BYTE, bytes(pixels))
         return name
 
-    def rectangle(self, program, x, y, width, height, mode=gl.GL_TRIANGLES,
-                  indices=(0, 1, 2, 2, 3, 0)):
+    def rectangle(
+            self, program: int, x: float, y: float, width: float,
+            height: float, mode: int = gl.GL_TRIANGLES,
+            indices: Sequence[int] = (0, 1, 2, 2, 3, 0)) -> None:
         # Kivy's Rectangle: four (x, y, u, v) vertices in one VBO, drawn
         #         with unsigned short indices.
         vertices = floats(
@@ -206,25 +221,25 @@ class KivyLikeClient:
         gl.glDrawElements(mode, len(indices), gl.GL_UNSIGNED_SHORT, 0)
         gl.glDeleteBuffers(2, struct.pack('2I', vbo, ibo))
 
-    def read(self):
+    def read(self) -> Callable[[int, int], tuple[int, ...]]:
         # glReadPixels of the whole framebuffer: `pixel(x, y)` with row 0
         #         the bottom.
         data = gl.glReadPixels(
             0, 0, self.width, self.height, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE)
         width = self.width
 
-        def pixel(x, y):
+        def pixel(x: int, y: int) -> tuple[int, ...]:
             offset = (y * width + x) * 4
             return tuple(data[offset:offset + 4])
         return pixel
 
-    def clear(self, r, g, b, a):
+    def clear(self, r: float, g: float, b: float, a: float) -> None:
         gl.glClearColor(r, g, b, a)
         gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_STENCIL_BUFFER_BIT)
 
 
 @pytest.fixture(scope='module', autouse=True)
-def vulkan_backend():
+def vulkan_backend() -> None:
     if cgl_get_initialized_backend_name() is None:
         os.environ['KIVY_GL_BACKEND'] = 'vulkan'
         cgl_init()
@@ -232,13 +247,13 @@ def vulkan_backend():
 
 
 @pytest.fixture
-def kivy():
+def kivy() -> Iterator[KivyLikeClient]:
     client = KivyLikeClient()
     yield client
     client.close()
 
 
-def test_the_driver_asked_for_is_the_one_that_draws():
+def test_the_driver_asked_for_is_the_one_that_draws() -> None:
     driver = os.environ.get('KIVY_VULKAN_DRIVER', '')
     name = vulkan_context.device_name()
     assert name
@@ -251,7 +266,8 @@ def test_the_driver_asked_for_is_the_one_that_draws():
     # A library, and not a Vulkan driver.
     (vulkan_context.__file__, 'not a Vulkan driver'),
 ])
-def test_a_driver_that_cannot_be_used_is_an_error(driver, reason):
+def test_a_driver_that_cannot_be_used_is_an_error(
+        driver: str, reason: str) -> None:
     # The driver is the process's: asked for in one of its own. No other
     # driver is tried in its place.
     code = (
@@ -270,14 +286,15 @@ def test_a_driver_that_cannot_be_used_is_an_error(driver, reason):
         in result.stdout, result.stdout + result.stderr
 
 
-def test_clear_fills_framebuffer_zero(kivy):
+def test_clear_fills_framebuffer_zero(kivy: KivyLikeClient) -> None:
     kivy.clear(1, 0, 0, 1)
     pixel = kivy.read()
     assert all(pixel(x, y) == RED for x in range(64) for y in range(64))
     assert kivy.error == gl.GL_NO_ERROR
 
 
-def test_scissored_clear_counts_rows_from_the_bottom(kivy):
+def test_scissored_clear_counts_rows_from_the_bottom(
+        kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 0, 1)
     gl.glEnable(gl.GL_SCISSOR_TEST)
     gl.glScissor(0, 0, 64, 16)
@@ -290,7 +307,8 @@ def test_scissored_clear_counts_rows_from_the_bottom(kivy):
     assert pixel(10, 40) == BLACK
 
 
-def test_kivy_default_shader_links_with_kivys_names(kivy):
+def test_kivy_default_shader_links_with_kivys_names(
+        kivy: KivyLikeClient) -> None:
     program = kivy.kivy_program()
     assert gl.glGetAttribLocation(program, b'vPosition') >= 0
     assert gl.glGetAttribLocation(program, b'vTexCoords0') >= 0
@@ -301,7 +319,7 @@ def test_kivy_default_shader_links_with_kivys_names(kivy):
     assert kivy.error == gl.GL_NO_ERROR
 
 
-def test_rectangle_draws_where_kivy_puts_it(kivy):
+def test_rectangle_draws_where_kivy_puts_it(kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 0, 1)
     program = kivy.kivy_program()
     kivy.setup_projection(program, color=(0, 0, 1, 1))
@@ -315,7 +333,8 @@ def test_rectangle_draws_where_kivy_puts_it(kivy):
     assert pixel(10, 50) == BLACK
 
 
-def test_texture_row_zero_is_sampled_at_the_bottom(kivy):
+def test_texture_row_zero_is_sampled_at_the_bottom(
+        kivy: KivyLikeClient) -> None:
     program = kivy.kivy_program()
     kivy.setup_projection(program)
     # Row 0 (first uploaded) red/green, row 1 blue/white.
@@ -330,7 +349,8 @@ def test_texture_row_zero_is_sampled_at_the_bottom(kivy):
     assert pixel(50, 50) == WHITE
 
 
-def test_minification_without_mipmaps_uses_the_min_filter(kivy):
+def test_minification_without_mipmaps_uses_the_min_filter(
+        kivy: KivyLikeClient) -> None:
     # A texture shrunk with no mipmaps samples level 0 with MIN_FILTER:
     # nearest picks texels, even when MAG_FILTER is linear.
     program = kivy.kivy_program()
@@ -352,7 +372,7 @@ def test_minification_without_mipmaps_uses_the_min_filter(kivy):
     assert kivy.error == gl.GL_NO_ERROR
 
 
-def test_rgb_luminance_and_bgra_uploads_become_rgba():
+def test_rgb_luminance_and_bgra_uploads_become_rgba() -> None:
     kivy = KivyLikeClient(4, 4)
     try:
         program = kivy.kivy_program()
@@ -387,7 +407,7 @@ def test_rgb_luminance_and_bgra_uploads_become_rgba():
         kivy.close()
 
 
-def test_triangle_fan_and_line_loop_draw(kivy):
+def test_triangle_fan_and_line_loop_draw(kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 0, 1)
     program = kivy.kivy_program()
     kivy.setup_projection(program, color=(0, 1, 0, 1))
@@ -407,7 +427,7 @@ def test_triangle_fan_and_line_loop_draw(kivy):
     assert pixel(48, 48) == BLACK
 
 
-def test_blending_mixes_like_kivy(kivy):
+def test_blending_mixes_like_kivy(kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 1, 1)
     program = kivy.kivy_program()
     gl.glEnable(gl.GL_BLEND)
@@ -421,7 +441,8 @@ def test_blending_mixes_like_kivy(kivy):
     assert abs(b - 128) <= 2
 
 
-def test_fbo_renders_into_a_texture_kivy_then_draws(kivy):
+def test_fbo_renders_into_a_texture_kivy_then_draws(
+        kivy: KivyLikeClient) -> None:
     program = kivy.kivy_program()
 
     # Kivy's Fbo: a texture and a depth+stencil renderbuffer.
@@ -461,7 +482,8 @@ def test_fbo_renders_into_a_texture_kivy_then_draws(kivy):
     assert pixel(32, 50) == GREEN
 
 
-def test_stencil_push_use_like_kivy_clips_drawing(kivy):
+def test_stencil_push_use_like_kivy_clips_drawing(
+        kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 0, 1)
     program = kivy.kivy_program()
     kivy.setup_projection(program, color=(1, 1, 1, 1))
@@ -488,7 +510,7 @@ def test_stencil_push_use_like_kivy_clips_drawing(kivy):
     assert pixel(50, 32) == BLACK
 
 
-def test_compile_errors_reach_the_info_log(kivy):
+def test_compile_errors_reach_the_info_log(kivy: KivyLikeClient) -> None:
     shader = kivy.compile(
         gl.GL_FRAGMENT_SHADER,
         b'void main() { gl_FragColor = undefined_thing; }', expect=False)
@@ -496,14 +518,15 @@ def test_compile_errors_reach_the_info_log(kivy):
     assert b'undefined_thing' in gl.glGetShaderInfoLog(shader, 4096)
 
 
-def test_get_string_answers_as_gles2(kivy):
+def test_get_string_answers_as_gles2(kivy: KivyLikeClient) -> None:
     assert gl.glGetString(gl.GL_VERSION).startswith(b'OpenGL ES 2.0')
     extensions = gl.glGetString(gl.GL_EXTENSIONS)
     assert b'GL_EXT_bgra' in extensions
     assert b'GL_OES_standard_derivatives' in extensions
 
 
-def test_standard_derivatives_compile_and_measure_pixels(kivy):
+def test_standard_derivatives_compile_and_measure_pixels(
+        kivy: KivyLikeClient) -> None:
     # GLSL ES 1.00 asks for derivatives with an extension; Vulkan GLSL has
     # them built in. The fill below is opaque red only where the screen-space
     # slope of x is one pixel per pixel, which it is for a 1:1 rectangle.
@@ -528,7 +551,7 @@ void main (void){
     assert kivy.error == gl.GL_NO_ERROR
 
 
-def test_mipmaps_are_generated_and_sampled(kivy):
+def test_mipmaps_are_generated_and_sampled(kivy: KivyLikeClient) -> None:
     # glGenerateMipmap builds the chain; a mipmapped min filter then reads
     # the small levels, where a 1-texel checker has averaged to grey.
     program = kivy.kivy_program()
@@ -548,7 +571,8 @@ def test_mipmaps_are_generated_and_sampled(kivy):
     assert 100 <= r <= 155 and r == g == b and a == 255
 
 
-def test_each_surface_keeps_its_own_framebuffer_zero(kivy):
+def test_each_surface_keeps_its_own_framebuffer_zero(
+        kivy: KivyLikeClient) -> None:
     other = vulkan_context.VulkanSurface(32, 16)
     try:
         kivy.clear(1, 0, 0, 1)
@@ -564,7 +588,8 @@ def test_each_surface_keeps_its_own_framebuffer_zero(kivy):
         other.destroy()
 
 
-def test_each_surface_keeps_the_viewport_its_app_set(kivy):
+def test_each_surface_keeps_the_viewport_its_app_set(
+        kivy: KivyLikeClient) -> None:
     other = vulkan_context.VulkanSurface(32, 16)
     try:
         gl.glViewport(0, 0, 64, 64)
@@ -580,7 +605,8 @@ def test_each_surface_keeps_the_viewport_its_app_set(kivy):
         other.destroy()
 
 
-def test_resizing_a_surface_gives_a_new_framebuffer_zero(kivy):
+def test_resizing_a_surface_gives_a_new_framebuffer_zero(
+        kivy: KivyLikeClient) -> None:
     kivy.surface.resize(20, 10)
     assert kivy.surface.size == (20, 10)
     gl.glViewport(0, 0, 20, 10)

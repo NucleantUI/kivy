@@ -1,9 +1,18 @@
 # Ellipse, and the circles and ellipses of Line, drawn by their shaders: the
 # pixels they give. Each scene is drawn into an Fbo and read back.
 
+from __future__ import annotations
+
 from math import cos, radians, sin
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import TracebackType
+
+    ExitArg = type[BaseException] | BaseException | TracebackType | None
 
 WIDTH, HEIGHT = 320, 240
 
@@ -19,29 +28,29 @@ class Scene:
     # An Fbo cleared to black, and its pixels by Kivy's coordinates (from the
     # bottom left).
 
-    def __init__(self):
+    def __init__(self) -> None:
         from kivy.graphics import ClearBuffers, ClearColor, Fbo
-        self.fbo = Fbo(size=(WIDTH, HEIGHT), with_stencilbuffer=True)
+        self.fbo: Fbo = Fbo(size=(WIDTH, HEIGHT), with_stencilbuffer=True)
         with self.fbo:
             ClearColor(0, 0, 0, 1)
             ClearBuffers(clear_stencil=True)
-        self.data = b''
+        self.data: bytes = b''
 
-    def __enter__(self):
+    def __enter__(self) -> None:
         return self.fbo.__enter__()
 
-    def __exit__(self, *args):
+    def __exit__(self, *args: ExitArg) -> None:
         return self.fbo.__exit__(*args)
 
-    def draw(self):
+    def draw(self) -> None:
         self.fbo.draw()
         self.data = self.fbo.pixels
 
-    def pixel(self, x, y):
+    def pixel(self, x: int, y: int) -> tuple[int, ...]:
         offset = (y * WIDTH + x) * 4
         return tuple(self.data[offset:offset + 4])
 
-    def rgb(self, x, y):
+    def rgb(self, x: int, y: int) -> tuple[int, ...]:
         return self.pixel(x, y)[:3]
 
 
@@ -50,17 +59,19 @@ ORANGE = ((255, 127, 0), (255, 128, 0))
 
 
 @pytest.fixture
-def scene():
+def scene() -> Scene:
     from kivy.base import EventLoop
     EventLoop.ensure_window()
     return Scene()
 
 
-def near(found, expected, tolerance):
+def near(
+        found: Sequence[int], expected: Sequence[int],
+        tolerance: int) -> bool:
     return all(abs(a - b) <= tolerance for a, b in zip(found, expected))
 
 
-def test_ellipses(scene):
+def test_ellipses(scene: Scene) -> None:
     from kivy.graphics import (
         Color, Ellipse, Rectangle, RenderContext, StencilPop, StencilPush,
         StencilUnUse, StencilUse)
@@ -144,7 +155,7 @@ def test_ellipses(scene):
     assert rgb(241, 21) == (0, 0, 0)
 
 
-def test_rings(scene):
+def test_rings(scene: Scene) -> None:
     from kivy.graphics import Color, Line, RenderContext, SmoothLine
     rgb, pixel = scene.rgb, scene.pixel
     with scene:
@@ -243,7 +254,7 @@ def test_rings(scene):
     assert full.circle == (45, 190, 35, 0, 360, 183)
 
 
-def test_flat_and_scaled_rings(scene):
+def test_flat_and_scaled_rings(scene: Scene) -> None:
     from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Scale
     pixel = scene.pixel
     with scene:
@@ -262,10 +273,10 @@ def test_flat_and_scaled_rings(scene):
         PopMatrix()
     scene.draw()
 
-    def lit(x, y):
+    def lit(x: int, y: int) -> bool:
         return pixel(x, y)[0] > 128
 
-    def on(cx, cy, rx, ry, a):
+    def on(cx: int, cy: int, rx: int, ry: int, a: int) -> tuple[int, int]:
         return int(cx + rx * sin(radians(a))), int(cy + ry * cos(radians(a)))
 
     # The flat ring: its top, its tip, not its middle.
@@ -291,7 +302,7 @@ def test_flat_and_scaled_rings(scene):
     assert 11 <= thick.count(True) <= 13, thick
 
 
-def test_transforms_state_and_callbacks(scene):
+def test_transforms_state_and_callbacks(scene: Scene) -> None:
     from kivy.graphics import (
         ApplyContextMatrix, Callback, ChangeState, Color, LoadIdentity,
         MatrixInstruction, PopMatrix, PopState, PushMatrix, PushState,
@@ -301,6 +312,15 @@ def test_transforms_state_and_callbacks(scene):
     from kivy.graphics.transformation import Matrix
     pixel = scene.pixel
     calls = []
+
+    def plain(instruction: Callback) -> None:
+        calls.append('plain')
+
+    def reset(instruction: Callback) -> bool:
+        calls.append('reset')
+        glDisable(GL_BLEND)
+        return True
+
     with scene:
         # Scale from the origin: (10, 10) 20x20 -> (20, 20) 40x40.
         PushMatrix()
@@ -352,11 +372,10 @@ def test_transforms_state_and_callbacks(scene):
         Rectangle(pos=(30, 200), size=(20, 20))
 
         # Callbacks run in the draw; reset_context brings blending back.
-        Callback(lambda instr: calls.append('plain'))
+        Callback(plain)
         Color(1, 0, 0, 1)
         Rectangle(pos=(260, 180), size=(40, 40))
-        Callback(lambda instr: (calls.append('reset'), glDisable(GL_BLEND)),
-                 reset_context=True)
+        Callback(reset, reset_context=True)
         Color(0, 0, 1, 0.5)
         Rectangle(pos=(260, 180), size=(40, 40))
     scene.draw()

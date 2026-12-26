@@ -2,12 +2,28 @@
 # window is on, and by nothing else: it has no sleep of its own. Every kind
 # of clock, in a loop of its own and in an async one.
 
+from __future__ import annotations
+
 import asyncio
 import os
 import threading
 import time as real_time
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from typing import Any, NoReturn, TypeVar
+
+    from kivy.clock import (
+        ClockBase, ClockBaseBehavior, ClockBaseFreeInterruptAll,
+        ClockBaseFreeInterruptOnly, ClockBaseInterrupt, ClockEvent)
+
+    AnyClock = TypeVar('AnyClock', bound=ClockBaseBehavior)
+    InterruptingClock = (
+        ClockBaseInterrupt | ClockBaseFreeInterruptAll
+        | ClockBaseFreeInterruptOnly)
 
 PERIOD = 1 / 60
 
@@ -16,20 +32,20 @@ class FakeDisplay:
     # A display refreshing every `period`; `wait_frame` moves the time on to
     # the next refresh, as waiting for it would.
 
-    def __init__(self, time, period=PERIOD):
-        self.time = time
-        self.period = period
-        self.active = True
-        self.silent = False
-        self.waits = 0
-        self.timeouts = []
-        self.frames = []
-        self.interrupts = 0
+    def __init__(self, time: FakeTime, period: float = PERIOD) -> None:
+        self.time: FakeTime = time
+        self.period: float = period
+        self.active: bool = True
+        self.silent: bool = False
+        self.waits: int = 0
+        self.timeouts: list[float] = []
+        self.frames: list[tuple[float, float]] = []
+        self.interrupts: int = 0
         # Called in the middle of a wait: what another thread does then.
-        self.meanwhile = None
-        self.interrupted = False
+        self.meanwhile: Callable[[], object] | None = None
+        self.interrupted: bool = False
 
-    def wait_frame(self, timeout):
+    def wait_frame(self, timeout: float) -> tuple[float, float] | None:
         self.waits += 1
         self.timeouts.append(timeout)
         if self.meanwhile is not None:
@@ -49,20 +65,20 @@ class FakeDisplay:
         self.frames.append(frame)
         return frame
 
-    def interrupt(self):
+    def interrupt(self) -> None:
         self.interrupts += 1
         self.interrupted = True
 
 
 class FakeTime:
-    def __init__(self):
-        self.now = 0.
+    def __init__(self) -> None:
+        self.now: float = 0.
 
-    def __call__(self):
+    def __call__(self) -> float:
         return self.now
 
 
-def make_clock(cls, **kwargs):
+def make_clock(cls: type[AnyClock], **kwargs: Any) -> AnyClock:
     time = FakeTime()
     clock = cls(**kwargs)
     clock.time = time
@@ -75,12 +91,12 @@ def make_clock(cls, **kwargs):
 
 
 @pytest.fixture
-def clock():
+def clock() -> ClockBase:
     from kivy.clock import ClockBase
     return make_clock(ClockBase)
 
 
-def test_the_clock_has_no_sleep():
+def test_the_clock_has_no_sleep() -> None:
     import kivy.clock
     from kivy.clock import ClockBase, ClockBaseInterrupt, \
         ClockBaseFreeInterruptAll, ClockBaseFreeInterruptOnly
@@ -90,7 +106,7 @@ def test_the_clock_has_no_sleep():
     assert not hasattr(kivy.clock, '_usleep')
 
 
-def test_without_a_display_nothing_is_waited_for(clock):
+def test_without_a_display_nothing_is_waited_for(clock: ClockBase) -> None:
     # No window yet, or one that is on no display.
     clock.fake_time.now += .003         # the frame takes this long to make
     clock.idle()
@@ -100,7 +116,7 @@ def test_without_a_display_nothing_is_waited_for(clock):
     assert clock.frametime == pytest.approx(.004)
 
 
-def test_the_display_paces_the_frames(clock):
+def test_the_display_paces_the_frames(clock: ClockBase) -> None:
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.idle()
     dts = []
@@ -114,7 +130,7 @@ def test_the_display_paces_the_frames(clock):
     assert clock.fake_time.now == pytest.approx(5 * PERIOD)
 
 
-def test_a_slow_frame_is_a_whole_number_of_refreshes(clock):
+def test_a_slow_frame_is_a_whole_number_of_refreshes(clock: ClockBase) -> None:
     clock.frame_source = FakeDisplay(clock.fake_time)
     clock.idle()
     clock.idle()
@@ -123,7 +139,8 @@ def test_a_slow_frame_is_a_whole_number_of_refreshes(clock):
     assert clock.frametime == pytest.approx(3 * PERIOD)
 
 
-def test_first_frame_and_a_pause_use_the_measured_time(clock):
+def test_first_frame_and_a_pause_use_the_measured_time(
+        clock: ClockBase) -> None:
     clock.frame_source = FakeDisplay(clock.fake_time)
     clock.fake_time.now += .005
     clock.idle()
@@ -136,12 +153,16 @@ def test_first_frame_and_a_pause_use_the_measured_time(clock):
     clock.frame_source.frames.clear()
     before = clock.fake_time.now
     clock.fake_time.now += 5.
-    clock.frame_source.wait_frame = lambda timeout: (9999., PERIOD)
+
+    def far_off(timeout: float) -> tuple[float, float]:
+        return 9999., PERIOD
+
+    clock.frame_source.wait_frame = far_off
     clock.idle()
     assert clock.frametime == pytest.approx(clock.fake_time.now - before)
 
 
-def test_maxfps_below_the_display_skips_refreshes(clock):
+def test_maxfps_below_the_display_skips_refreshes(clock: ClockBase) -> None:
     display = clock.frame_source = FakeDisplay(clock.fake_time, 1 / 120)
     clock._max_fps = 60.
     clock.idle()
@@ -163,7 +184,8 @@ def test_maxfps_below_the_display_skips_refreshes(clock):
     assert clock.frametime == pytest.approx(1 / 120)
 
 
-def test_maxfps_above_the_display_gives_the_display_s_rate(clock):
+def test_maxfps_above_the_display_gives_the_display_s_rate(
+        clock: ClockBase) -> None:
     clock.frame_source = FakeDisplay(clock.fake_time)
     clock._max_fps = 240.
     clock.idle()
@@ -171,7 +193,8 @@ def test_maxfps_above_the_display_gives_the_display_s_rate(clock):
     assert clock.frametime == pytest.approx(PERIOD)
 
 
-def test_a_source_that_is_not_active_is_not_waited_for(clock):
+def test_a_source_that_is_not_active_is_not_waited_for(
+        clock: ClockBase) -> None:
     # No window follows a display (the last one was closed).
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     display.active = False
@@ -189,7 +212,8 @@ def test_a_source_that_is_not_active_is_not_waited_for(clock):
     assert clock.frametime == pytest.approx(PERIOD)
 
 
-def test_no_refresh_in_time_and_the_frame_is_made_anyway(clock):
+def test_no_refresh_in_time_and_the_frame_is_made_anyway(
+        clock: ClockBase) -> None:
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.idle()
     display.silent = True
@@ -213,7 +237,8 @@ def test_no_refresh_in_time_and_the_frame_is_made_anyway(clock):
 
 
 @pytest.fixture(params=['interrupt', 'free_all', 'free_only'])
-def interrupting(request):
+def interrupting(
+        request: pytest.FixtureRequest) -> Iterator[InterruptingClock]:
     from kivy.clock import ClockBaseInterrupt, ClockBaseFreeInterruptAll, \
         ClockBaseFreeInterruptOnly
     clock = make_clock({
@@ -226,14 +251,17 @@ def interrupting(request):
     clock.stop_clock()
 
 
-def schedule(clock, callback, timeout):
+def schedule(
+        clock: InterruptingClock, callback: Callable[[float], None],
+        timeout: float) -> ClockEvent:
     # The kind of event the clock ends its wait for.
     if clock.kind == 'interrupt':
         return clock.schedule_once(callback, timeout)
     return clock.schedule_once_free(callback, timeout)
 
 
-def test_interrupting_clocks_wait_for_the_display_too(interrupting):
+def test_interrupting_clocks_wait_for_the_display_too(
+        interrupting: InterruptingClock) -> None:
     clock = interrupting
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.tick()
@@ -245,7 +273,8 @@ def test_interrupting_clocks_wait_for_the_display_too(interrupting):
     assert display.interrupts == 0
 
 
-def test_interrupting_clocks_without_a_display_wait_for_nothing(interrupting):
+def test_interrupting_clocks_without_a_display_wait_for_nothing(
+        interrupting: InterruptingClock) -> None:
     clock = interrupting
     called = []
     schedule(clock, called.append, .5)
@@ -257,13 +286,18 @@ def test_interrupting_clocks_without_a_display_wait_for_nothing(interrupting):
     assert called == []
 
 
-def test_an_event_due_before_the_refresh_ends_the_wait(interrupting):
+def test_an_event_due_before_the_refresh_ends_the_wait(
+        interrupting: InterruptingClock) -> None:
     clock = interrupting
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.tick()                        # at the first refresh
     start = clock.fake_time.now
     called = []
-    schedule(clock, lambda dt: called.append(clock.fake_time.now), .005)
+
+    def note(dt: float) -> None:
+        called.append(clock.fake_time.now)
+
+    schedule(clock, note, .005)
 
     clock.tick()
     # The wait was for the event, not for the display.
@@ -286,7 +320,8 @@ def test_an_event_due_before_the_refresh_ends_the_wait(interrupting):
         assert clock.fake_time.now == pytest.approx(start + PERIOD)
 
 
-def test_an_event_for_now_is_not_waited_with(interrupting):
+def test_an_event_for_now_is_not_waited_with(
+        interrupting: InterruptingClock) -> None:
     clock = interrupting
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.tick()
@@ -300,7 +335,8 @@ def test_an_event_for_now_is_not_waited_with(interrupting):
         assert clock.fake_time.now == start
 
 
-def test_scheduling_from_another_thread_interrupts_the_wait(interrupting):
+def test_scheduling_from_another_thread_interrupts_the_wait(
+        interrupting: InterruptingClock) -> None:
     clock = interrupting
     display = clock.frame_source = FakeDisplay(clock.fake_time)
     clock.tick()
@@ -317,7 +353,10 @@ def test_scheduling_from_another_thread_interrupts_the_wait(interrupting):
     start = clock.fake_time.now
 
     # During the wait for the next refresh.
-    display.meanwhile = lambda: schedule(clock, called.append, 0)
+    def at_once() -> None:
+        schedule(clock, called.append, 0)
+
+    display.meanwhile = at_once
     clock.tick()
     assert display.interrupts == 1
     assert len(called) == 1
@@ -326,12 +365,15 @@ def test_scheduling_from_another_thread_interrupts_the_wait(interrupting):
         assert clock.fake_time.now == start
 
     # One that is due after the wait ends by itself interrupts nothing.
-    display.meanwhile = lambda: schedule(clock, called.append, 5)
+    def later() -> None:
+        schedule(clock, called.append, 5)
+
+    display.meanwhile = later
     clock.tick()
     assert display.interrupts == 1
 
 
-def test_free_only_keeps_its_frames_at_the_refreshes():
+def test_free_only_keeps_its_frames_at_the_refreshes() -> None:
     from kivy.clock import ClockBaseFreeInterruptOnly
     clock = make_clock(ClockBaseFreeInterruptOnly)
     clock.start_clock()
@@ -339,8 +381,11 @@ def test_free_only_keeps_its_frames_at_the_refreshes():
         clock.frame_source = FakeDisplay(clock.fake_time)
         clock.tick()
         called = []
-        event = clock.schedule_interval_free(
-            lambda dt: called.append(clock.fake_time.now), .004)
+
+        def note(dt: float) -> None:
+            called.append(clock.fake_time.now)
+
+        event = clock.schedule_interval_free(note, .004)
         ticks = []
         for _ in range(3):
             clock.tick()
@@ -365,22 +410,26 @@ class PipeDisplay:
     # A display whose refreshes come from a thread, in real time, and are
     # told through a file descriptor.
 
-    def __init__(self, period=.01):
-        self.period = period
-        self.active = True
+    reader: int
+    writer: int
+    thread: threading.Thread
+
+    def __init__(self, period: float = .01) -> None:
+        self.period: float = period
+        self.active: bool = True
         self.reader, self.writer = os.pipe()
         os.set_blocking(self.reader, False)
-        self.lock = threading.Lock()
-        self.frame = None
-        self.count = 0
-        self.taken = []
-        self.interrupts = 0
-        self.stopped = threading.Event()
-        self.silent = False
+        self.lock: threading.Lock = threading.Lock()
+        self.frame: tuple[float, float] | None = None
+        self.count: int = 0
+        self.taken: list[tuple[float, float]] = []
+        self.interrupts: int = 0
+        self.stopped: threading.Event = threading.Event()
+        self.silent: bool = False
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def run(self):
+    def run(self) -> None:
         start = real_time.perf_counter()
         while not self.stopped.is_set():
             self.count += 1
@@ -393,19 +442,19 @@ class PipeDisplay:
                 self.frame = (1000. + self.count * self.period, self.period)
                 os.write(self.writer, b'x')
 
-    def close(self):
+    def close(self) -> None:
         self.stopped.set()
         self.thread.join()
         os.close(self.reader)
         os.close(self.writer)
 
-    def wait_frame(self, timeout):
+    def wait_frame(self, timeout: float) -> NoReturn:
         raise AssertionError('an async loop must not stay in wait_frame()')
 
-    def fileno(self):
+    def fileno(self) -> int:
         return self.reader
 
-    def take_frame(self):
+    def take_frame(self) -> tuple[float, float] | None:
         with self.lock:
             try:
                 os.read(self.reader, 64)
@@ -416,37 +465,38 @@ class PipeDisplay:
             self.taken.append(frame)
         return frame
 
-    def interrupt(self):
+    def interrupt(self) -> None:
         self.interrupts += 1
         os.write(self.writer, b'x')
 
 
 @pytest.fixture
-def pipe_display():
+def pipe_display() -> Iterator[PipeDisplay]:
     display = PipeDisplay()
     yield display
     display.close()
 
 
-def real_clock(cls):
+def real_clock(cls: type[AnyClock]) -> AnyClock:
     clock = cls()
     clock._max_fps = 0.
     return clock
 
 
-def test_async_frames_start_at_refreshes_and_other_tasks_run(pipe_display):
+def test_async_frames_start_at_refreshes_and_other_tasks_run(
+        pipe_display: PipeDisplay) -> None:
     from kivy.clock import ClockBase
     clock = real_clock(ClockBase)
     clock.frame_source = pipe_display
     turns = 0
 
-    async def other():
+    async def other() -> None:
         nonlocal turns
         while True:
             await asyncio.sleep(0)
             turns += 1
 
-    async def run():
+    async def run() -> tuple[list[float], float]:
         task = asyncio.ensure_future(other())
         await clock.async_idle()
         start = real_time.perf_counter()
@@ -464,13 +514,14 @@ def test_async_frames_start_at_refreshes_and_other_tasks_run(pipe_display):
     assert turns > 6
 
 
-def test_async_no_refresh_in_time_and_the_frame_is_made_anyway(pipe_display):
+def test_async_no_refresh_in_time_and_the_frame_is_made_anyway(
+        pipe_display: PipeDisplay) -> None:
     from kivy.clock import ClockBase
     clock = real_clock(ClockBase)
     clock.FRAME_SOURCE_TIMEOUT = .05
     clock.frame_source = pipe_display
 
-    async def run():
+    async def run() -> float:
         await clock.async_idle()
         pipe_display.silent = True
         await asyncio.sleep(2 * pipe_display.period)
@@ -482,19 +533,19 @@ def test_async_no_refresh_in_time_and_the_frame_is_made_anyway(pipe_display):
     assert asyncio.run(run()) == pytest.approx(.05, abs=.03)
 
 
-def test_async_without_a_display_only_the_other_tasks_get_their_turn():
+def test_async_without_a_display_only_the_other_tasks_get_their_turn() -> None:
     from kivy.clock import ClockBase
     clock = real_clock(ClockBase)
     clock._max_fps = 60.
     turns = 0
 
-    async def other():
+    async def other() -> None:
         nonlocal turns
         while True:
             await asyncio.sleep(0)
             turns += 1
 
-    async def run():
+    async def run() -> float:
         task = asyncio.ensure_future(other())
         start = real_time.perf_counter()
         for _ in range(20):
@@ -508,7 +559,8 @@ def test_async_without_a_display_only_the_other_tasks_get_their_turn():
 
 
 @pytest.mark.parametrize('kind', ['interrupt', 'free_all', 'free_only'])
-def test_async_event_scheduled_by_another_task_ends_the_wait(kind):
+def test_async_event_scheduled_by_another_task_ends_the_wait(
+        kind: str) -> None:
     from kivy.clock import ClockBaseInterrupt, ClockBaseFreeInterruptAll, \
         ClockBaseFreeInterruptOnly
     clock = real_clock({
@@ -523,11 +575,14 @@ def test_async_event_scheduled_by_another_task_ends_the_wait(kind):
     clock.start_clock()
     called = []
 
-    async def other():
-        await asyncio.sleep(.02)
-        schedule(clock, lambda dt: called.append(real_time.perf_counter()), 0)
+    def note(dt: float) -> None:
+        called.append(real_time.perf_counter())
 
-    async def run():
+    async def other() -> None:
+        await asyncio.sleep(.02)
+        schedule(clock, note, 0)
+
+    async def run() -> tuple[float, float]:
         await clock.async_tick()        # at a refresh
         start = real_time.perf_counter()
         task = asyncio.ensure_future(other())

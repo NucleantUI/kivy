@@ -14,7 +14,7 @@ alpha, the way Kivy blends textures.
 Main thread only.
 """
 
-from typing import Sequence
+from collections.abc import Sequence
 
 from kivy.graphics.texture import Texture
 

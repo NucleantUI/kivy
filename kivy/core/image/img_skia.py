@@ -1,11 +1,18 @@
 # Docstrings: img_skia.pyi.
 
+from __future__ import annotations
+
 __all__ = ('ImageLoaderSkia', )
+
+from typing import TYPE_CHECKING
 
 from kivy.core.image import ImageData, ImageLoader, ImageLoaderBase
 from kivy.graphics.texture import Texture
 from kivy.lib.skia import _skia
 from kivy.logger import Logger
+
+if TYPE_CHECKING:
+    from typing import BinaryIO
 
 
 class _Encoded:
@@ -13,16 +20,16 @@ class _Encoded:
     # image, which Skia draws into the texture.
     __slots__ = ('data', )
 
-    def __init__(self, data):
-        self.data = data
+    def __init__(self, data: bytes) -> None:
+        self.data: bytes = data
 
-    def create_texture(self, imagedata, mipmap):
+    def create_texture(self, imagedata: ImageData, mipmap: bool) -> Texture:
         # Called by ImageLoaderBase for the ImageData that holds this.
         data = self.data
 
         # A plain function: the texture's reload observers hold it (and
         # `data`) for as long as the texture lives.
-        def fill(texture):
+        def fill(texture: Texture) -> None:
             _skia.draw_image(texture, data)
 
         # Filled when Kivy first binds it, and again after the graphics
@@ -35,24 +42,25 @@ class _Encoded:
 
 
 class ImageLoaderSkia(ImageLoaderBase):
-    _provider_name = 'skia'
+    _provider_name: str = 'skia'
 
     @staticmethod
-    def extensions():
+    def extensions() -> tuple[str, ...]:
         # GIF stays with the loaders that read every frame.
         return ('png', 'jpg', 'jpeg', 'jpe', 'webp', 'bmp', 'ico', 'wbmp')
 
     @staticmethod
-    def can_load_memory():
+    def can_load_memory() -> bool:
         return True
 
     @staticmethod
-    def can_save(fmt, is_bytesio_like=False):
+    def can_save(fmt: str, is_bytesio_like: bool = False) -> bool:
         return fmt in ('png', 'jpg', 'jpeg', 'webp')
 
     @staticmethod
-    def save(filename, width, height, pixelfmt, pixels, flipped=False,
-             imagefmt=None):
+    def save(filename: str | BinaryIO, width: int, height: int,
+             pixelfmt: str, pixels: bytes, flipped: bool = False,
+             imagefmt: str | None = None) -> bool:
         if pixelfmt not in ('rgb', 'rgba'):
             raise Exception('Skia saves rgb and rgba pixels only')
         encoded = _skia.encode_image(
@@ -65,7 +73,7 @@ class ImageLoaderSkia(ImageLoaderBase):
                 fd.write(encoded)
         return True
 
-    def load(self, filename):
+    def load(self, filename: str | BinaryIO) -> list[ImageData]:
         if self._inline:
             if callable(getattr(filename, 'seek', None)):
                 filename.seek(0)

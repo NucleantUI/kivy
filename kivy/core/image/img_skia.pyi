@@ -16,7 +16,7 @@ With ``keep_data`` the caller asks for the pixels to be held in memory (as
 Saves png, jpg and webp.
 """
 
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 from kivy.core.image import ImageData, ImageLoaderBase
 
@@ -46,7 +46,7 @@ class ImageLoaderSkia(ImageLoaderBase):
         """Encodes rgb or rgba `pixels` as `imagefmt` and writes them to
         the file named `filename`, or to it when it is a file object."""
 
-    def load(self, filename: Any) -> list[ImageData]:
+    def load(self, filename: str | BinaryIO) -> list[ImageData]:
         """Reads the image's size. Its pixels are not decoded here: the
         ImageData holds the encoded image, and makes the texture Skia draws
         it into when :class:`~kivy.core.image.ImageLoaderBase` asks for one

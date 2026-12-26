@@ -49,6 +49,8 @@
 # for the shortcut, its archives to ``NUCLEANT_ARCHIVES``). ``setup.py``
 # (``determine_vulkan_flags``) reads the same layout.
 
+from __future__ import annotations
+
 import argparse
 import ast
 import fnmatch
@@ -65,6 +67,10 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 # -----------------------------------------------------------------------------
 # What is installed
@@ -73,7 +79,7 @@ from pathlib import Path
 #: commit).
 #: The NucleantVulkan libraries behind ``--nucleant`` were built from the
 #: same tags.
-UPSTREAM = {
+UPSTREAM: dict[str, tuple[str, str]] = {
     'MoltenVK': ('https://github.com/KhronosGroup/MoltenVK', 'v1.3.0'),
     'shaderc': ('https://github.com/google/shaderc', 'v2024.3'),
     'Vulkan-Loader': (
@@ -94,7 +100,7 @@ NUCLEANT_RELEASE_URL = (
 
 #: Its archives -> sha256. From ``releasedVulkan`` in NucleantVulkan's
 #: ``Package.swift``, which its release workflow writes.
-NUCLEANT_ARCHIVES = {
+NUCLEANT_ARCHIVES: dict[str, str] = {
     'MoltenVK.xcframework.zip':
         '190a6954a509dd1d955e55c78eb9f382bf418f74901e4f0c1292204c4e39ddb5',
     'MoltenVK_lib.xcframework.zip':
@@ -126,7 +132,7 @@ class Headers:
     # depend on the platform and always come from upstream.
 
     #: Directories copied into ``dist/include``.
-    directories: tuple
+    directories: tuple[str, ...]
     #: Upstream source archive of the tag in ``UPSTREAM``.
     url: str
     sha256: str
@@ -134,10 +140,10 @@ class Headers:
     archive_root: str
     #: Files of ``archive_root`` itself, in place of whole directories: they
     #: go into the one directory named.
-    files: tuple = ()
+    files: tuple[str, ...] = ()
 
 
-HEADERS = (
+HEADERS: tuple[Headers, ...] = (
     Headers(
         directories=('vulkan', 'vk_video'),
         url='https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/'
@@ -183,7 +189,7 @@ class XCFramework:
     headers: str = ''
     slice_platform: str = 'macos'
 
-    def describe(self):
+    def describe(self) -> str:
         text = '{0}.xcframework -> Frameworks/{0}.xcframework'.format(
             self.name)
         if self.binary:
@@ -205,7 +211,7 @@ class Bundle:
     #: platform in one directory, so the bundle has to say which are its own.
     files: str
 
-    def describe(self):
+    def describe(self) -> str:
         return '{}-<platform>-<arch>.artifactbundle ({})'.format(
             self.name, self.files)
 
@@ -218,24 +224,24 @@ class CMakeBuild:
     name: str
     source: str
     #: The ninja targets to build.
-    targets: tuple
+    targets: tuple[str, ...]
     #: ``-D`` options, on top of the platform's own.
-    options: tuple = ()
+    options: tuple[str, ...] = ()
     #: Paths of the source's ``DEPS`` file to fetch into it (the others are
     #: for its tests).
-    deps: tuple = ()
+    deps: tuple[str, ...] = ()
     #: (pattern in the build tree, directory in ``dist``): what is copied.
     #: ``{lib}`` in the directory is the platform's library directory.
-    outputs: tuple = ()
+    outputs: tuple[tuple[str, str], ...] = ()
     #: (directory in the source tree, directory in ``dist/include``).
-    headers: tuple = ()
+    headers: tuple[tuple[str, str], ...] = ()
     #: Built without being asked for. False: only when ``--only`` names it.
     default: bool = True
     #: Its cmake takes one architecture at a time: a universal macOS
     #: library is then built once for each and joined with lipo.
     one_arch: bool = False
 
-    def describe(self):
+    def describe(self) -> str:
         return '{} from {} {} (cmake: {}){}'.format(
             self.name, self.source, UPSTREAM[self.source][1][:12],
             ', '.join(self.targets),
@@ -249,14 +255,14 @@ class MoltenVKBuild:
 
     name: str
     #: What ``fetchDependencies`` and ``make`` are given.
-    fetch_flags: tuple
-    make_targets: tuple
+    fetch_flags: tuple[str, ...]
+    make_targets: tuple[str, ...]
     #: (path in MoltenVK's ``Package/Release``, path in ``dist``); a
     #: directory (an xcframework) is copied whole.
-    outputs: tuple
+    outputs: tuple[tuple[str, str], ...]
     source: str = 'MoltenVK'
 
-    def describe(self):
+    def describe(self) -> str:
         return '{} from {} {} (make {})'.format(
             self.name, self.source, UPSTREAM[self.source][1],
             ' '.join(self.make_targets))
@@ -264,13 +270,13 @@ class MoltenVKBuild:
 
 #: shaderc as one static archive (itself, glslang and SPIRV-Tools), for
 #: Apple's platforms where it is linked into the extension.
-SHADERC_OPTIONS = (
+SHADERC_OPTIONS: tuple[str, ...] = (
     'SHADERC_SKIP_TESTS=ON', 'SHADERC_SKIP_EXAMPLES=ON',
     'SHADERC_SKIP_COPYRIGHT_CHECK=ON', 'SHADERC_ENABLE_WERROR_COMPILE=OFF',
     'ENABLE_GLSLANG_BINARIES=OFF', 'SPIRV_SKIP_EXECUTABLES=ON',
     'SPIRV_WERROR=OFF',
 )
-SHADERC_DEPS = (
+SHADERC_DEPS: tuple[str, ...] = (
     'third_party/glslang', 'third_party/spirv-headers',
     'third_party/spirv-tools')
 SHADERC_STATIC = CMakeBuild(
@@ -311,18 +317,18 @@ SWIFTSHADER = CMakeBuild(
 
 @dataclass(frozen=True)
 class Platform:
-    libraries: tuple
+    libraries: tuple[XCFramework | Bundle, ...]
     #: How the same libraries are built from source, in order.
-    builds: tuple = ()
+    builds: tuple[CMakeBuild | MoltenVKBuild, ...] = ()
     #: ``-D`` options every cmake build of the platform is given. ``{arch}``,
     #: ``{ndk}`` and ``{archs}`` (every architecture asked for, joined with
     #: ``;``) are replaced.
-    cmake_options: tuple = ()
+    cmake_options: tuple[str, ...] = ()
     #: The platform can only be built on these hosts.
-    hosts: tuple = ('macos', 'linux', 'windows')
+    hosts: tuple[str, ...] = ('macos', 'linux', 'windows')
     #: What ``--arch`` accepts. Empty when one binary serves every
     #: architecture.
-    archs: tuple = ()
+    archs: tuple[str, ...] = ()
     #: The one taken when ``--arch`` is not given, where it is not this
     #: machine's.
     default_arch: str = ''
@@ -339,7 +345,7 @@ class Platform:
 #: The oldest macOS the libraries run on: MoltenVK's own minimum.
 MACOS_DEPLOYMENT_TARGET = '10.15'
 
-PLATFORMS = {
+PLATFORMS: dict[str, Platform] = {
     'macos': Platform(
         # One binary for both, unless --arch asks for one of them (a
         # quicker build to develop with).
@@ -440,11 +446,11 @@ class DependencyError(Exception):
 LOG_NAME = 'vulkan-deps'
 
 
-def log(message):
+def log(message: str) -> None:
     print('[{}] {}'.format(LOG_NAME, message), flush=True)
 
 
-def host_platform():
+def host_platform() -> str | None:
     if sys.platform == 'darwin':
         return 'macos'
     if sys.platform == 'win32':
@@ -454,20 +460,20 @@ def host_platform():
     return None
 
 
-def host_arch():
+def host_arch() -> str:
     machine = host.machine().lower()
     return {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(machine, machine)
 
 
-def sha256_of(path):
+def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, 'rb') as fd:
-        for chunk in iter(lambda: fd.read(1 << 20), b''):
+        while chunk := fd.read(1 << 20):
             digest.update(chunk)
     return digest.hexdigest()
 
 
-def download(url, sha256, cache_dir):
+def download(url: str, sha256: str, cache_dir: Path) -> Path:
     # Returns the path of ``url`` in ``cache_dir``, downloading it unless a
     # copy with the right checksum is already there.
     target = cache_dir / url.rsplit('/', 1)[1]
@@ -493,7 +499,7 @@ def download(url, sha256, cache_dir):
     return target
 
 
-def inside(root, path):
+def inside(root: str | Path, path: str | Path) -> Path:
     # ``path`` made absolute, refused if it leaves ``root``.
     root = os.path.abspath(root)
     path = os.path.normpath(os.path.join(root, path))
@@ -502,7 +508,7 @@ def inside(root, path):
     return Path(path)
 
 
-def unpack_zip(archive, sha256, cache_dir):
+def unpack_zip(archive: Path, sha256: str, cache_dir: Path) -> Path:
     # Unpacks ``archive`` beside itself and returns the directory.
     #
     # ``zipfile`` writes a symbolic link as a file holding the link's target.
@@ -541,14 +547,14 @@ def unpack_zip(archive, sha256, cache_dir):
     return root
 
 
-def copy_file(source, target):
+def copy_file(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     # Through links: frameworks reach their binary by one.
     shutil.copyfile(source, target)
     shutil.copymode(source, target)
 
 
-def replace_tree(source, target):
+def replace_tree(source: Path, target: Path) -> None:
     if target.exists():
         shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -566,21 +572,21 @@ class Job:
     dist: Path
     cache: Path
     checkout: Path | None  # None: NucleantVulkan's release archives
-    copied: list
+    copied: list[Path]
     build_root: Path | None = None   # sources and build trees
-    only: tuple = ()          # names of the builds to make; empty: all
+    only: tuple[str, ...] = ()  # names of the builds to make; empty: all
     clean: bool = False
     jobs: int = 0
 
     @property
-    def lib_dir(self):
+    def lib_dir(self) -> Path:
         return self.dist / self.platform.lib_dir.format(arch=self.arch)
 
-    def note(self, path):
+    def note(self, path: Path) -> None:
         self.copied.append(path)
 
 
-def install_headers(job, brought=None):
+def install_headers(job: Job, brought: set[str] | None = None) -> None:
     # ``brought``: the header directories that come another way. By
     # default, those the platform's prebuilt libraries carry.
     if brought is None:
@@ -634,7 +640,7 @@ def install_headers(job, brought=None):
             job.note(target)
 
 
-def locate_xcframework(job, library):
+def locate_xcframework(job: Job, library: XCFramework) -> Path:
     name = library.name + '.xcframework'
     if job.checkout is not None:
         root = job.checkout / 'Dependencies' / 'macos' / name
@@ -647,7 +653,7 @@ def locate_xcframework(job, library):
     return unpack_zip(archive, sha256, job.cache)
 
 
-def install_xcframework(job, library):
+def install_xcframework(job: Job, library: XCFramework) -> None:
     root = locate_xcframework(job, library)
 
     # The slice by what Info.plist says, not by its directory's name.
@@ -686,7 +692,7 @@ def install_xcframework(job, library):
         job.note(target)
 
 
-def locate_bundle(job, library):
+def locate_bundle(job: Job, library: Bundle) -> Path:
     if job.checkout is not None:
         if not job.platform.checkout_dir:
             raise DependencyError(
@@ -707,7 +713,7 @@ def locate_bundle(job, library):
     return unpack_zip(archive, sha256, job.cache)
 
 
-def install_bundle(job, library):
+def install_bundle(job: Job, library: Bundle) -> None:
     root = locate_bundle(job, library)
     lib_dir = job.dist / job.platform.lib_dir.format(arch=job.arch)
     count = 0
@@ -727,7 +733,7 @@ def install_bundle(job, library):
             'nothing matching {} in {}'.format(library.files, root))
 
 
-def install(job):
+def install(job: Job) -> None:
     install_headers(job)
     for library in job.platform.libraries:
         if isinstance(library, XCFramework):
@@ -739,7 +745,8 @@ def install(job):
 # -----------------------------------------------------------------------------
 # Building from source
 
-def run(command, cwd, log_path, env=None):
+def run(command: Sequence[str | Path], cwd: Path, log_path: Path,
+        env: Mapping[str, str] | None = None) -> None:
     # Runs ``command``, its output into ``log_path``; the end of it is shown
     # when the command fails.
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -763,7 +770,7 @@ def run(command, cwd, log_path, env=None):
                 command[0], result.returncode, log_path, '\n'.join(tail)))
 
 
-def need_room(path):
+def need_room(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(path).free / (1 << 30)
     if free < BUILD_NEEDS_GIB:
@@ -772,7 +779,7 @@ def need_room(path):
                 free, path, BUILD_NEEDS_GIB))
 
 
-def fetch_source(url, ref, target, log_path):
+def fetch_source(url: str, ref: str, target: Path, log_path: Path) -> None:
     # ``url`` at ``ref`` (a tag or a commit) in ``target``, without history.
     marker = target / '.kivy-fetched'
     wanted = '{}@{}'.format(url, ref)
@@ -790,19 +797,19 @@ def fetch_source(url, ref, target, log_path):
     marker.write_text(wanted)
 
 
-def read_deps(path):
+def read_deps(path: Path) -> dict[str, tuple[str, str]]:
     # {path: (url, revision)} of a ``DEPS`` file: Python syntax, a ``vars``
     # dict and a ``deps`` dict whose values join strings and ``Var('name')``.
     # Read, not run.
     tree = ast.parse(path.read_text())
-    tables = {}
+    tables: dict[str, ast.expr] = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 \
                 and isinstance(node.targets[0], ast.Name):
             tables[node.targets[0].id] = node.value
     variables = ast.literal_eval(tables['vars']) if 'vars' in tables else {}
 
-    def value(node):
+    def value(node: ast.expr | None) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -812,7 +819,7 @@ def read_deps(path):
             return str(variables[value(node.args[0])])
         raise DependencyError('{}: not understood'.format(path))
 
-    found = {}
+    found: dict[str, tuple[str, str]] = {}
     if 'deps' in tables and isinstance(tables['deps'], ast.Dict):
         for key, node in zip(tables['deps'].keys, tables['deps'].values):
             try:
@@ -823,7 +830,8 @@ def read_deps(path):
     return found
 
 
-def copy_outputs(job, root, outputs):
+def copy_outputs(
+        job: Job, root: Path, outputs: Sequence[tuple[str, str]]) -> int:
     count = 0
     for pattern, directory in outputs:
         directory = directory.format(
@@ -844,13 +852,13 @@ def copy_outputs(job, root, outputs):
     return count
 
 
-def cmake_archs(job):
+def cmake_archs(job: Job) -> str:
     if job.arch == 'universal':
         return 'x86_64;arm64'
     return job.arch
 
 
-def build_cmake(job, build):
+def build_cmake(job: Job, build: CMakeBuild) -> None:
     url, ref = UPSTREAM[build.source]
     root = job.build_root / build.source
     source = root / 'src'
@@ -877,7 +885,7 @@ def build_cmake(job, build):
     archs = [cmake_archs(job)]
     if build.one_arch:
         archs = archs[0].split(';')
-    trees = []
+    trees: list[Path] = []
     for arch in archs:
         tree = root / 'build-{}-{}'.format(
             job.platform_name, arch.replace(';', '-') or 'all')
@@ -925,7 +933,7 @@ def build_cmake(job, build):
             shutil.rmtree(tree)
 
 
-def build_moltenvk(job, build):
+def build_moltenvk(job: Job, build: MoltenVKBuild) -> None:
     url, ref = UPSTREAM[build.source]
     root = job.build_root / build.source
     source = root / 'src'
@@ -959,7 +967,7 @@ def build_moltenvk(job, build):
         (source / '.kivy-fetched').unlink()
 
 
-def build_from_source(job):
+def build_from_source(job: Job) -> None:
     builds = [build for build in job.platform.builds
               if build.name in job.only
               or (not job.only and getattr(build, 'default', True))]
@@ -994,7 +1002,7 @@ def build_from_source(job):
 # -----------------------------------------------------------------------------
 # Command line
 
-def print_platforms():
+def print_platforms() -> None:
     for name, platform in PLATFORMS.items():
         archs = ', '.join(platform.archs) or 'universal'
         print('{} ({})'.format(name, archs))
@@ -1016,7 +1024,9 @@ def print_platforms():
     print('a build marked "only with --only" is left out unless asked for')
 
 
-def resolve_archs(platform_name, platform, asked):
+def resolve_archs(
+        platform_name: str, platform: Platform,
+        asked: Sequence[str]) -> list[str]:
     if not platform.archs:
         if asked:
             raise DependencyError(
@@ -1054,7 +1064,7 @@ def resolve_archs(platform_name, platform, asked):
             platform_name, platform.lib_dir, ', '.join(platform.archs)))
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     kivy_root = Path(__file__).resolve().parent.parent
 
     parser = argparse.ArgumentParser(

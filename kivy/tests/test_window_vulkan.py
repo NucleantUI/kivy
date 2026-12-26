@@ -13,13 +13,28 @@
 #
 # Run with KIVY_WINDOW=vulkan KIVY_GL_BACKEND=vulkan. To keep the native
 # window off the screen: KCFG_GRAPHICS_WINDOW_STATE=hidden.
+from __future__ import annotations
+
 from contextlib import contextmanager
 import time
+from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
 
 from kivy.base import EventLoop
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+    from types import ModuleType
+    from typing import Any, Literal
+
+    from kivy.clock import ClockBase
+    from kivy.core.window._window_vulkan import _WindowVulkanStorage
+    from kivy.core.window.window_vulkan import WindowVulkan
+    from kivy.input.motionevent import MotionEvent
+
+    Event = tuple[int | float | str | bytes | None, ...]
 
 PORTRAIT = [440, 956]
 LANDSCAPE = [956, 440]
@@ -36,7 +51,7 @@ MAC_KEYS = {
 
 
 @pytest.fixture
-def window_vulkan():
+def window_vulkan() -> ModuleType:
     # Not at import: importing Kivy's window package makes the window.
     from kivy.core.window import window_vulkan
     return window_vulkan
@@ -45,22 +60,26 @@ def window_vulkan():
 class FakeStorage:
     # Plays a fixed list of events.
 
-    def __init__(self, events=(), density=1.0, window_size=None):
-        self.events = list(events)
-        self.density = density
-        self.window_size = window_size
+    def __init__(
+            self, events: Sequence[Event] = (), density: float = 1.0,
+            window_size: list[int] | None = None) -> None:
+        self.events: list[Event] = list(events)
+        self.density: float = density
+        self.window_size: list[int] | None = window_size
 
-    def get_window_pixel_density(self):
+    def get_window_pixel_density(self) -> float:
         return self.density
 
-    def poll(self):
+    def poll(self) -> Event | Literal[False]:
         if self.events:
             return self.events.pop(0)
         return False
 
 
 @contextmanager
-def fake_window(window_vulkan, storage, **attributes):
+def fake_window(
+        window_vulkan: ModuleType, storage: FakeStorage,
+        **attributes: object) -> Iterator[WindowVulkan]:
     # A WindowVulkan on `storage` that never ran __init__: it would open a
     # real window. (WindowVulkan is no singleton: this is an object of its
     # own, and the real window, if there is one, is not touched.)
@@ -86,14 +105,20 @@ def fake_window(window_vulkan, storage, **attributes):
     ('android', 27),
     ('linux', SCANCODE_AC_BACK | (1 << 30)),
 ])
-def test_back_key_is_escape_on_android(window_vulkan, platform, expected):
+def test_back_key_is_escape_on_android(
+        window_vulkan: ModuleType, platform: str, expected: int) -> None:
     events = [('keydown', 0, window_vulkan.SDLK_AC_BACK, SCANCODE_AC_BACK,
                None)]
     keys = []
 
-    def on_keyboard(window, key, *largs):
+    def on_keyboard(
+            window: WindowVulkan, key: int,
+            *largs: int | str | list[str] | None) -> bool:
         keys.append(key)
         return True
+
+    def poll() -> tuple[str | int | None, ...] | Literal[False]:
+        return events.pop(0) if events else False
 
     cls = window_vulkan.WindowVulkan
     with mock.patch.object(window_vulkan, 'platform', platform), \
@@ -101,15 +126,15 @@ def test_back_key_is_escape_on_android(window_vulkan, platform, expected):
                 window_vulkan, '_WindowVulkanStorage') as storage, \
             mock.patch.object(window_vulkan.WindowBase, '__init__'), \
             mock.patch.object(EventLoop, 'quit', False):
-        storage.return_value.poll.side_effect = (
-            lambda: events.pop(0) if events else False)
+        storage.return_value.poll.side_effect = poll
         window = cls()
         window.bind(on_keyboard=on_keyboard)
         window.mainloop()
     assert keys == [expected]
 
 
-def test_update_density_schedules_resize_when_density_changes(window_vulkan):
+def test_update_density_schedules_resize_when_density_changes(
+        window_vulkan: ModuleType) -> None:
     with fake_window(window_vulkan, FakeStorage()) as window:
         window._win.density = 1.25
         with mock.patch.object(window, '_schedule_resize') as schedule:
@@ -119,7 +144,7 @@ def test_update_density_schedules_resize_when_density_changes(window_vulkan):
 
 
 def test_update_density_skips_resize_when_unchanged_or_uninitialized(
-        window_vulkan):
+        window_vulkan: ModuleType) -> None:
     with fake_window(window_vulkan, FakeStorage(density=1.25)) as window:
         with mock.patch.object(window, '_schedule_resize') as schedule:
             window._update_density()
@@ -135,7 +160,7 @@ def test_update_density_skips_resize_when_unchanged_or_uninitialized(
 
 
 def test_windowpixelsizechanged_schedules_resize_on_density_change(
-        window_vulkan):
+        window_vulkan: ModuleType) -> None:
     storage = FakeStorage(events=[('windowpixelsizechanged', )])
     with fake_window(window_vulkan, storage) as window:
         storage.density = 2.0
@@ -149,20 +174,23 @@ class PausedStorage(FakeStorage):
     # Plays its events while paused, then ends the pause on the next wait,
     # as the event filter does when the app comes back to the foreground.
 
-    window = None
+    window: WindowVulkan | None = None
 
-    def wait_event(self):
+    def wait_event(self) -> None:
         if not self.events:
             self.window._pause_loop = False
 
-    def poll(self):
+    def poll(self) -> Event | Literal[False]:
         if self.window._pause_loop and self.events:
             return self.events.pop(0)
         return False
 
 
 @contextmanager
-def paused_window(window_vulkan, events, window_size, pause=True):
+def paused_window(
+        window_vulkan: ModuleType, events: Sequence[Event],
+        window_size: list[int], pause: bool = True,
+) -> Iterator[tuple[WindowVulkan, mock.MagicMock, mock.MagicMock]]:
     storage = PausedStorage(events=events, window_size=window_size)
     with fake_window(
             window_vulkan, storage, _size=list(PORTRAIT)) as window, \
@@ -174,7 +202,8 @@ def paused_window(window_vulkan, events, window_size, pause=True):
         yield window, density, clock.schedule_once
 
 
-def test_resize_discarded_while_paused_is_applied_on_resume(window_vulkan):
+def test_resize_discarded_while_paused_is_applied_on_resume(
+        window_vulkan: ModuleType) -> None:
     events = [('windowresized', *LANDSCAPE), ('windowpixelsizechanged', )]
     with paused_window(window_vulkan, events, LANDSCAPE) as (
             window, update_density, schedule_once):
@@ -183,7 +212,8 @@ def test_resize_discarded_while_paused_is_applied_on_resume(window_vulkan):
         schedule_once.assert_called_once_with(window._do_resize, .1)
 
 
-def test_resume_without_size_change_schedules_nothing(window_vulkan):
+def test_resume_without_size_change_schedules_nothing(
+        window_vulkan: ModuleType) -> None:
     with paused_window(window_vulkan, [], list(PORTRAIT)) as (
             window, update_density, schedule_once):
         assert list(window._size) == PORTRAIT
@@ -191,7 +221,8 @@ def test_resume_without_size_change_schedules_nothing(window_vulkan):
         schedule_once.assert_not_called()
 
 
-def test_unpaused_mainloop_does_not_read_size_back(window_vulkan):
+def test_unpaused_mainloop_does_not_read_size_back(
+        window_vulkan: ModuleType) -> None:
     # The storage's size differs, but no pause ran: the resize event owns
     # this, not the check made on resume.
     with paused_window(window_vulkan, [], LANDSCAPE, pause=False) as (
@@ -207,33 +238,35 @@ def test_unpaused_mainloop_does_not_read_size_back(window_vulkan):
 class Recorder:
     # Kivy's window events, as (name, *args) in the order they came.
 
-    NAMES = (
+    NAMES: tuple[str, ...] = (
         'on_mouse_down', 'on_mouse_up', 'on_mouse_move', 'on_key_down',
         'on_key_up', 'on_textinput', 'on_resize', 'on_cursor_enter',
         'on_cursor_leave', 'on_request_close', 'on_drop_file',
         'on_drop_text')
 
-    def __init__(self, window):
-        self.window = window
-        self.events = []
+    handlers: dict[str, Callable[..., bool]]
+
+    def __init__(self, window: WindowVulkan) -> None:
+        self.window: WindowVulkan = window
+        self.events: list[tuple[Any, ...]] = []
         self.handlers = {name: self._handler(name) for name in self.NAMES}
         window.bind(**self.handlers)
 
-    def _handler(self, name):
-        def handler(window, *args, **kwargs):
+    def _handler(self, name: str) -> Callable[..., bool]:
+        def handler(window: WindowVulkan, *args: Any, **kwargs: Any) -> bool:
             self.events.append((name, ) + args)
             # A close that is asked for is refused: the tests go on.
             return name == 'on_request_close'
         return handler
 
-    def release(self):
+    def release(self) -> None:
         self.window.unbind(**self.handlers)
 
-    def named(self, *names):
+    def named(self, *names: str) -> list[tuple[Any, ...]]:
         return [event for event in self.events if event[0] in names]
 
 
-def turn(window, count=2):
+def turn(window: WindowVulkan, count: int = 2) -> None:
     # What EventLoop.mainloop() does `count` times.
     for _ in range(count):
         EventLoop.idle()
@@ -241,7 +274,7 @@ def turn(window, count=2):
 
 
 @pytest.fixture
-def window(window_vulkan):
+def window(window_vulkan: ModuleType) -> Iterator[WindowVulkan]:
     from kivy.core.window import Window
     assert isinstance(Window, window_vulkan.WindowVulkan)
     EventLoop.ensure_window()
@@ -268,7 +301,7 @@ def window(window_vulkan):
     Window._mouse_buttons_down.clear()
 
 
-def test_pushed_mouse_events_reach_kivy(window):
+def test_pushed_mouse_events_reach_kivy(window: WindowVulkan) -> None:
     win = window._win
     win.push('mousemotion', 30, 20)
     win.push('mousebuttondown', 30, 20, 1)
@@ -296,7 +329,9 @@ def test_pushed_mouse_events_reach_kivy(window):
     ('KMOD_NUM', ['numlock']),
     ('KMOD_LALT', ['alt']),
 ])
-def test_numpad_0_modifiers(window, window_vulkan, mod, modifiers):
+def test_numpad_0_modifiers(
+        window: WindowVulkan, window_vulkan: ModuleType, mod: str,
+        modifiers: list[str]) -> None:
     # Key codes and the KMOD_* bits overlap: numpad 0 is Kivy's 256, which
     # is KMOD_LALT.
     window._win.push(
@@ -311,8 +346,9 @@ def test_numpad_0_modifiers(window, window_vulkan, mod, modifiers):
     ('SDLK_LALT', 'KMOD_LALT', (308, ['alt'])),
     ('SDLK_LCTRL', 'KMOD_LCTRL', (305, ['ctrl'])),
 ])
-def test_modifier_key_reports_itself(window, window_vulkan, key, mod,
-                                     expected):
+def test_modifier_key_reports_itself(
+        window: WindowVulkan, window_vulkan: ModuleType, key: str, mod: str,
+        expected: tuple[int, list[str]]) -> None:
     window._win.push(
         'keydown', getattr(window_vulkan, mod), getattr(window_vulkan, key),
         0, None)
@@ -321,7 +357,7 @@ def test_modifier_key_reports_itself(window, window_vulkan, key, mod,
     assert (key, sorted(seen)) == expected
 
 
-def test_pushed_text_and_close(window):
+def test_pushed_text_and_close(window: WindowVulkan) -> None:
     win = window._win
     win.push('textinput', 'héllo')
     win.push('windowclose')
@@ -333,7 +369,7 @@ def test_pushed_text_and_close(window):
     assert EventLoop.quit is False
 
 
-def test_system_size_resizes_window_and_surface(window):
+def test_system_size_resizes_window_and_surface(window: WindowVulkan) -> None:
     win = window._win
     width, height = window.system_size
     window.system_size = (width + 40, height + 20)
@@ -351,13 +387,13 @@ def test_system_size_resizes_window_and_surface(window):
 
 
 @pytest.fixture
-def native(window):
+def native(window: WindowVulkan) -> WindowVulkan:
     # The window, for the tests of its native half.
     assert window._win.get_native_handle()
     return window
 
 
-def send(window, *events):
+def send(window: WindowVulkan, *events: Event) -> None:
     # Give the system's made-up events to the native window.
     for event in events:
         if not window._win.test_event(*event):
@@ -366,14 +402,14 @@ def send(window, *events):
 
 
 @pytest.fixture
-def mac(native):
+def mac(native: WindowVulkan) -> WindowVulkan:
     from kivy.utils import platform
     if platform != 'macosx':
         pytest.skip('the key codes of this test are the Mac\'s')
     return native
 
 
-def test_native_mouse(native):
+def test_native_mouse(native: WindowVulkan) -> None:
     send(native,
          ('mousemove', 100, 50),
          ('mousedown', 100, 50, 1), ('mousemove', 120, 60),
@@ -389,7 +425,7 @@ def test_native_mouse(native):
     ]
 
 
-def test_native_wheel_names(native):
+def test_native_wheel_names(native: WindowVulkan) -> None:
     # Kivy's half asks where the pointer is before it passes a wheel on, and
     # the pointer is not the test's to move: the storage is read directly.
     win = native._win
@@ -407,7 +443,7 @@ def test_native_wheel_names(native):
         'mousewheelleft']
 
 
-def test_native_keys(mac, window_vulkan):
+def test_native_keys(mac: WindowVulkan, window_vulkan: ModuleType) -> None:
     shift, command = window_vulkan.KMOD_LSHIFT, window_vulkan.KMOD_LGUI
     send(mac,
          ('keydown', 0, 0, MAC_KEYS['a'], 0, 'a'),
@@ -445,7 +481,8 @@ def test_native_keys(mac, window_vulkan):
     assert mac.modifiers == []
 
 
-def test_native_text_input_only_while_keyboard_is_requested(mac):
+def test_native_text_input_only_while_keyboard_is_requested(
+        mac: WindowVulkan) -> None:
     typed = (
         ('keydown', 0, 0, MAC_KEYS['a'], 0, 'a'),
         ('keyup', 0, 0, MAC_KEYS['a'], 0, 'a'),
@@ -460,7 +497,11 @@ def test_native_text_input_only_while_keyboard_is_requested(mac):
     assert len(mac.recorder.named('on_key_down')) == 4
 
     from kivy.uix.widget import Widget
-    keyboard = mac.request_keyboard(lambda: None, Widget(), 'text')
+
+    def closed() -> None:
+        pass
+
+    keyboard = mac.request_keyboard(closed, Widget(), 'text')
     try:
         turn(mac)
         assert mac._win.is_keyboard_shown()
@@ -476,14 +517,15 @@ def test_native_text_input_only_while_keyboard_is_requested(mac):
     assert not mac._win.is_keyboard_shown()
 
 
-def test_native_close_button_asks_kivy(native):
+def test_native_close_button_asks_kivy(native: WindowVulkan) -> None:
     send(native, ('close', ))
     assert native.recorder.named('on_request_close') == [
         ('on_request_close', )]
     assert EventLoop.quit is False
 
 
-def test_native_live_resize_draws_from_inside_the_pump(native):
+def test_native_live_resize_draws_from_inside_the_pump(
+        native: WindowVulkan) -> None:
     # While an edge of the window is dragged the system keeps the event
     # loop: the storage calls back, and Kivy draws from there.
     win = native._win
@@ -491,7 +533,7 @@ def test_native_live_resize_draws_from_inside_the_pump(native):
     idles = []
     idle = EventLoop.idle
 
-    def counting_idle():
+    def counting_idle() -> bool:
         idles.append(native._size[:])
         return idle()
 
@@ -507,7 +549,8 @@ def test_native_live_resize_draws_from_inside_the_pump(native):
         assert tuple(win.surface.size) == tuple(win.window_pixel_size)
 
 
-def test_native_presents_the_frame_the_right_way_up(native):
+def test_native_presents_the_frame_the_right_way_up(
+        native: WindowVulkan) -> None:
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.opengl import (
         GL_RGBA, GL_UNSIGNED_BYTE, glReadPixels)
@@ -531,7 +574,7 @@ def test_native_presents_the_frame_the_right_way_up(native):
         shown_width, shown_height, shown_pixels = shown
         assert (shown_width, shown_height) == (width, height)
 
-        def at(x, y_from_top):
+        def at(x: int, y_from_top: int) -> tuple[int, ...]:
             offset = (y_from_top * shown_width + x) * 4
             return tuple(shown_pixels[offset:offset + 3])
 
@@ -554,7 +597,7 @@ def test_native_presents_the_frame_the_right_way_up(native):
         turn(native)
 
 
-def test_native_handle_and_metrics(native):
+def test_native_handle_and_metrics(native: WindowVulkan) -> None:
     win = native._win
     assert native.native_handle
     width, height = win.window_size
@@ -567,13 +610,13 @@ def test_native_handle_and_metrics(native):
     assert native.get_system_theme() in ('light', 'dark', 'unknown')
 
 
-def test_native_cursor_names(native):
+def test_native_cursor_names(native: WindowVulkan) -> None:
     assert native.set_system_cursor('hand') is True
     assert native.set_system_cursor('no such cursor') is False
     assert native.set_system_cursor('arrow') is True
 
 
-def test_clipboard_round_trip(window_vulkan):
+def test_clipboard_round_trip(window_vulkan: ModuleType) -> None:
     from kivy.core.window import _window_vulkan as native
     from kivy.core.clipboard.clipboard_vulkan import ClipboardVulkan
 
@@ -594,7 +637,8 @@ def test_clipboard_round_trip(window_vulkan):
 # More than one window
 
 
-def test_every_window_is_an_object_of_its_own(window_vulkan):
+def test_every_window_is_an_object_of_its_own(
+        window_vulkan: ModuleType) -> None:
     cls = window_vulkan.WindowVulkan
     with mock.patch.object(window_vulkan.WindowBase, '__init__'), \
             mock.patch.object(
@@ -605,19 +649,26 @@ def test_every_window_is_an_object_of_its_own(window_vulkan):
     assert one.key_map is not two.key_map
 
 
-def test_touch_providers_do_not_share_their_touches(window_vulkan):
+def test_touch_providers_do_not_share_their_touches(
+        window_vulkan: ModuleType) -> None:
     one = window_vulkan.VulkanMotionEventProvider('vulkan', '')
     two = window_vulkan.VulkanMotionEventProvider('vulkan', '')
     one.q.appendleft(('fingerdown', 1, .5, .5, 1.))
     seen = []
-    two.update(lambda etype, touch: seen.append(etype))
+
+    def note(etype: str, touch: MotionEvent) -> None:
+        seen.append(etype)
+
+    two.update(note)
     assert seen == []
-    one.update(lambda etype, touch: seen.append(etype))
+    one.update(note)
     assert seen == ['begin']
     assert not two.touchmap
 
 
-def _clear_and_show(storage, color):
+def _clear_and_show(
+        storage: _WindowVulkanStorage, color: Sequence[float],
+) -> tuple[tuple[int, int], tuple[int, ...], tuple[int, ...]]:
     # Fill the storage's surface with `color`; return what it then hands
     # to the display, as the colour of its first and last pixel.
     from kivy.graphics.opengl import (
@@ -635,7 +686,7 @@ def _clear_and_show(storage, color):
 
 
 @pytest.fixture
-def display(native):
+def display(native: WindowVulkan) -> Iterator[ModuleType]:
     # The native window counted as shown by a display, though it is hidden;
     # the test makes up the refreshes. Gives the module that waits for them.
     from kivy.core.window import _window_vulkan
@@ -649,7 +700,7 @@ def display(native):
     _window_vulkan.wait_frame(0)
 
 
-def display_clock():
+def display_clock() -> ClockBase:
     # A clock of the default kind on the display of the windows, whichever
     # kind the application's own is (KIVY_CLOCK).
     from kivy.clock import Clock, ClockBase
@@ -658,7 +709,8 @@ def display_clock():
     return clock
 
 
-def test_native_display_clocks_the_window_shown_or_not(native):
+def test_native_display_clocks_the_window_shown_or_not(
+        native: WindowVulkan) -> None:
     # The window is hidden in a test run. It is still on a display, and that
     # display's refreshes are its frames: nothing sleeps towards maxfps.
     from kivy.clock import Clock
@@ -688,7 +740,8 @@ def test_native_display_clocks_the_window_shown_or_not(native):
     assert time.perf_counter() - start == pytest.approx(4 * period, rel=.3)
 
 
-def test_native_async_loop_is_clocked_by_the_display_too(native):
+def test_native_async_loop_is_clocked_by_the_display_too(
+        native: WindowVulkan) -> None:
     # An async loop cannot stay in wait_frame(): its other tasks have to
     # run. The refreshes reach it through a file descriptor.
     import asyncio
@@ -701,13 +754,13 @@ def test_native_async_loop_is_clocked_by_the_display_too(native):
     clock = display_clock()
     turns = 0
 
-    async def other():
+    async def other() -> None:
         nonlocal turns
         while True:
             await asyncio.sleep(.001)
             turns += 1
 
-    async def run():
+    async def run() -> tuple[list[float], float]:
         task = asyncio.ensure_future(other())
         await clock.async_idle()
         await clock.async_idle()
@@ -730,14 +783,15 @@ def test_native_async_loop_is_clocked_by_the_display_too(native):
     assert turns > 6
 
 
-def test_native_refreshes_through_a_file_descriptor(native, display):
+def test_native_refreshes_through_a_file_descriptor(
+        native: WindowVulkan, display: ModuleType) -> None:
     import select
     storage = native._win
     fd = display.frame_fileno()
     assert fd >= 0
     display.take_frame()
 
-    def readable(timeout=0):
+    def readable(timeout: float = 0) -> bool:
         return bool(select.select([fd], [], [], timeout)[0])
 
     assert not readable()
@@ -760,7 +814,8 @@ def test_native_refreshes_through_a_file_descriptor(native, display):
     assert not readable()
 
 
-def test_native_wait_for_a_refresh_can_be_interrupted(native, display):
+def test_native_wait_for_a_refresh_can_be_interrupted(
+        native: WindowVulkan, display: ModuleType) -> None:
     import threading
     storage = native._win
 
@@ -784,7 +839,8 @@ def test_native_wait_for_a_refresh_can_be_interrupted(native, display):
     assert display.wait_frame(2) is not None
 
 
-def test_native_window_follows_its_display_whatever_vsync_says(native):
+def test_native_window_follows_its_display_whatever_vsync_says(
+        native: WindowVulkan) -> None:
     # `vsync` is about handing a frame over to the display. The refreshes
     # clock the frames either way.
     from kivy.config import Config
@@ -804,7 +860,7 @@ def test_native_window_follows_its_display_whatever_vsync_says(native):
         turn(native)
 
 
-def test_native_wait_frame(native, display):
+def test_native_wait_frame(native: WindowVulkan, display: ModuleType) -> None:
     storage = native._win
     assert display.frame_sync_active()
 
@@ -840,7 +896,8 @@ def test_native_wait_frame(native, display):
     assert .04 < time.perf_counter() - start < 1
 
 
-def test_native_clock_is_ticked_by_the_display(native, display):
+def test_native_clock_is_ticked_by_the_display(
+        native: WindowVulkan, display: ModuleType) -> None:
     from kivy.clock import Clock
     storage = native._win
     source = Clock.frame_source
@@ -851,7 +908,7 @@ def test_native_clock_is_ticked_by_the_display(native, display):
     frames = []
     wait_frame = source.wait_frame
 
-    def recording(timeout):
+    def recording(timeout: float) -> tuple[float, float] | None:
         frames.append(wait_frame(timeout))
         return frames[-1]
 
@@ -871,13 +928,14 @@ def test_native_clock_is_ticked_by_the_display(native, display):
     assert clock.frametime == frames[1][0] - frames[0][0]
 
 
-def test_native_refresh_during_a_live_resize_draws_a_frame(native, display):
+def test_native_refresh_during_a_live_resize_draws_a_frame(
+        native: WindowVulkan, display: ModuleType) -> None:
     from kivy.clock import Clock
     storage = native._win
     old_size = list(storage.window_size)
     seen = []
 
-    def spy(action, *args):
+    def spy(action: str, *args: int) -> int:
         before = Clock.frames
         result = native._event_filter(action, *args)
         seen.append((action, Clock.frames - before))
@@ -897,7 +955,8 @@ def test_native_refresh_during_a_live_resize_draws_a_frame(native, display):
     assert seen == [('windowresized', 1), ('displayframe', 1)]
 
 
-def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
+def test_native_frames_are_whole_after_the_swapchain_is_replaced(
+        native: WindowVulkan) -> None:
     # Replacing the swapchain, at another size or at the same, leaves the
     # frames whole. (MoltenVK 1.3.0 can leave the window's layer with
     # drawables of one pixel; that needs a frame the display never took, which
@@ -920,7 +979,8 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(native):
         turn(native)
 
 
-def test_two_native_windows_keep_their_events_and_frames_apart(native):
+def test_two_native_windows_keep_their_events_and_frames_apart(
+        native: WindowVulkan) -> None:
     from kivy.core.window._window_vulkan import _WindowVulkanStorage
     first = native._win
     turn(native)
@@ -939,7 +999,7 @@ def test_two_native_windows_keep_their_events_and_frames_apart(native):
         first.test_event('mousedown', 10, 11, 1)
         first.test_event('close')
 
-        def drain(storage):
+        def drain(storage: _WindowVulkanStorage) -> list[Event]:
             events = []
             event = storage.poll()
             while event is not False:
@@ -978,7 +1038,8 @@ def test_two_native_windows_keep_their_events_and_frames_apart(native):
         turn(native)
 
 
-def test_two_kivy_windows_side_by_side(window, window_vulkan):
+def test_two_kivy_windows_side_by_side(
+        window: WindowVulkan, window_vulkan: ModuleType) -> None:
     # A second WindowVulkan, whole: its own storage, canvas and events.
     #
     # Stock Kivy's EventLoop knows one window, so this second one is not
@@ -1017,7 +1078,7 @@ def test_two_kivy_windows_side_by_side(window, window_vulkan):
         with first.canvas:
             marks = [Color(1, 0, 0, 1), Rectangle(pos=(0, 0), size=(8, 8))]
 
-        def pixel(target):
+        def pixel(target: WindowVulkan) -> tuple[int, ...]:
             target.dispatch('on_draw')
             return tuple(glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE))
 
@@ -1030,7 +1091,13 @@ def test_two_kivy_windows_side_by_side(window, window_vulkan):
 
         # An event of the second window is the second window's.
         seen = []
-        second.bind(on_mouse_down=lambda *args: seen.append(args[1:4]))
+
+        def note(
+                window: WindowVulkan, x: float, y: float, button: str,
+                modifiers: list[str]) -> None:
+            seen.append((x, y, button))
+
+        second.bind(on_mouse_down=note)
         second._win.push('mousebuttondown', 5, 6, 1)
         second._win.push('mousebuttonup', 5, 6, 1)
         second.mainloop()
@@ -1048,9 +1115,10 @@ def test_two_kivy_windows_side_by_side(window, window_vulkan):
     first.dispatch('on_draw')
 
 
-def _hidden_config(get):
+def _hidden_config(get: Callable[..., str]) -> Callable[..., str]:
     # Config.get, but with a window that is not shown.
-    def hidden_get(section, option, *args, **kwargs):
+    def hidden_get(
+            section: str, option: str, *args: Any, **kwargs: Any) -> str:
         if (section, option) == ('graphics', 'window_state'):
             return 'hidden'
         return get(section, option, *args, **kwargs)

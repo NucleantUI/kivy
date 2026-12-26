@@ -17,7 +17,7 @@ window, made without one it is an offscreen surface (what the tests use).
 __all__ = ('init', 'shutdown', 'device_name', 'VulkanSurface')
 
 
-def init():
+def init() -> None:
     '''Create the Vulkan instance, device and GL context. Does nothing when
     called again.
 
@@ -35,14 +35,14 @@ def init():
     '''
 
 
-def shutdown():
+def shutdown() -> None:
     '''Destroy the device and everything made on it. Every
     :class:`VulkanSurface` is dead afterwards, and :func:`init` will not
     create a second device.
     '''
 
 
-def device_name():
+def device_name() -> str:
     '''The name of the device the driver draws with (the GPU's, or
     SwiftShader's), or an empty string before :func:`init`.'''
 
@@ -62,39 +62,41 @@ class VulkanSurface:
     The first surface created becomes the current one.
     '''
 
-    def __init__(self, width: int, height: int, native_handle=...): ...
+    def __init__(
+        self, width: int, height: int, native_handle: int = ...,
+    ) -> None: ...
 
     @property
-    def size(self):
+    def size(self) -> tuple[int, int]:
         '''Size in pixels, as last set.'''
 
     @property
-    def has_window(self):
+    def has_window(self) -> bool:
         '''True when the surface presents to a window.'''
 
-    def make_current(self):
+    def make_current(self) -> None:
         '''Make this surface framebuffer 0 for the GL calls that follow.'''
 
-    def resize(self, width: int, height: int):
+    def resize(self, width: int, height: int) -> None:
         '''Change the size, in pixels. What was drawn is lost.'''
 
-    def present(self):
+    def present(self) -> bool:
         '''End the frame: submit what was drawn and, with a window, show it.
 
         Returns False when there is a window and the frame could not be
         shown (it has no area, for instance).
         '''
 
-    def set_vsync(self, vsync):
+    def set_vsync(self, vsync: bool) -> None:
         '''Whether :meth:`present` waits for the display. On by default.'''
 
-    def capture_next_present(self):
+    def capture_next_present(self) -> None:
         '''For tests: make the next :meth:`present` that shows a frame keep
         a copy of the image it hands to the display. :meth:`captured` gives
         it back.
         '''
 
-    def captured(self):
+    def captured(self) -> tuple[int, int, bytes] | None:
         '''What the last captured :meth:`present` handed to the display, as
         ``(width, height, pixels)``: `pixels` is 8-bit RGBA, the rows from
         the top of the display down. ``None`` when there is none: no
@@ -102,5 +104,5 @@ class VulkanSurface:
         swapchain whose images cannot be read.
         '''
 
-    def destroy(self):
+    def destroy(self) -> None:
         '''Free the surface. It cannot be used afterwards.'''

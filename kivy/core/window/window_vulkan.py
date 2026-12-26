@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 __all__ = ('WindowVulkan', )
 
 from collections import deque
 from os.path import join
 import sys
+from typing import TYPE_CHECKING
 
 from kivy import kivy_data_dir
 from kivy.base import EventLoop
@@ -17,6 +20,16 @@ from kivy.input.provider import MotionEventProvider
 from kivy.logger import Logger
 from kivy.resources import resource_find
 from kivy.utils import platform
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any, Self
+
+    from kivy.clock import ClockEvent
+    from kivy.core.window import Keyboard
+    from kivy.core.window.window_info import (
+        WindowInfoiOS, WindowInfomacOS)
+    from kivy.uix.widget import Widget
 
 
 # SDL's modifier bits and key codes: Kivy's key handling is written in them,
@@ -91,43 +104,43 @@ class _DisplayFrames:
     # are on, whichever window it is.
 
     @property
-    def active(self):
+    def active(self) -> bool:
         return _native.frame_sync_active()
 
-    def wait_frame(self, timeout):
+    def wait_frame(self, timeout: float) -> tuple[float, float] | None:
         return _native.wait_frame(timeout)
 
-    def interrupt(self):
+    def interrupt(self) -> None:
         _native.interrupt_frame_wait()
 
-    def fileno(self):
+    def fileno(self) -> int:
         return _native.frame_fileno()
 
-    def take_frame(self):
+    def take_frame(self) -> tuple[float, float] | None:
         return _native.take_frame()
 
 
 class VulkanMotionEvent(MotionEvent):
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault('is_touch', True)
         kwargs.setdefault('type_id', 'touch')
         super().__init__(*args, **kwargs)
-        self.profile = ('pos', 'pressure')
+        self.profile: tuple[str, ...] = ('pos', 'pressure')
 
-    def depack(self, args):
+    def depack(self, args: tuple[float, float, float]) -> None:
         self.sx, self.sy, self.pressure = args
         super().depack(args)
 
 
 class VulkanMotionEventProvider(MotionEventProvider):
-    def __init__(self, device, args):
+    def __init__(self, device: str, args: str) -> None:
         super().__init__(device, args)
-        self.win = None
-        self.q = deque()
-        self.touchmap = {}
+        self.win: WindowVulkan | None = None
+        self.q: deque[tuple[str, int, float, float, float]] = deque()
+        self.touchmap: dict[int, VulkanMotionEvent] = {}
 
-    def update(self, dispatch_fn):
+    def update(self, dispatch_fn: Callable[[str, MotionEvent], None]) -> None:
         touchmap = self.touchmap
         while True:
             try:
@@ -155,32 +168,35 @@ class VulkanMotionEventProvider(MotionEventProvider):
 
 class WindowVulkan(WindowBase):
 
-    gl_backends_allowed = ['vulkan']
+    gl_backends_allowed: list[str] = ['vulkan']
 
-    managed_textinput = True
+    managed_textinput: bool = True
 
-    _do_resize_ev = None
+    _do_resize_ev: ClockEvent | None = None
 
     #: Platforms whose touches come from a touch screen. Elsewhere the
     #: mouse is what Kivy listens to.
-    _touch_platforms = ('ios', 'android')
+    _touch_platforms: tuple[str, ...] = ('ios', 'android')
 
-    def __new__(cls, **kwargs):
+    _mouse_x: float
+    _mouse_y: float
+
+    def __new__(cls, **kwargs: Any) -> Self:
         # Not WindowBase's, which hands back the one window it has made:
         # every WindowVulkan is a window of its own.
         return EventDispatcher.__new__(cls)
 
-    def __init__(self, **kwargs):
-        self._motion_provider = None
-        self._pause_loop = False
-        self._cursor_entered = False
-        self._drop_pos = None
-        self._first_flip_done = False
-        self._vulkan_keyboard = None
-        self._win = _WindowVulkanStorage()
+    def __init__(self, **kwargs: Any) -> None:
+        self._motion_provider: VulkanMotionEventProvider | None = None
+        self._pause_loop: bool = False
+        self._cursor_entered: bool = False
+        self._drop_pos: tuple[float, float] | None = None
+        self._first_flip_done: bool = False
+        self._vulkan_keyboard: Keyboard | None = None
+        self._win: _WindowVulkanStorage = _WindowVulkanStorage()
         self._mouse_x = self._mouse_y = -1
-        self._mouse_buttons_down = set()
-        self.command_keys = {
+        self._mouse_buttons_down: set[int] = set()
+        self.command_keys: dict[int, str] = {
             27: 'escape',
             9: 'tab',
             8: 'backspace',
@@ -195,7 +211,7 @@ class WindowVulkan(WindowBase):
             279: 'end',
             280: 'pgup',
             281: 'pgdown'}
-        self.key_map = {
+        self.key_map: dict[int, int] = {
             SDLK_LEFT: 276, SDLK_RIGHT: 275, SDLK_UP: 273,
             SDLK_DOWN: 274, SDLK_HOME: 278, SDLK_END: 279,
             SDLK_PAGEDOWN: 281, SDLK_PAGEUP: 280, SDLK_SHIFTR: 303,
@@ -230,7 +246,7 @@ class WindowVulkan(WindowBase):
     # -------------------------------------------------------------------------
     # Creation and size
 
-    def create_window(self, *largs):
+    def create_window(self, *largs: float) -> None:
         if not self.initialized:
             if self.position == 'custom':
                 pos = self.left, self.top
@@ -295,17 +311,17 @@ class WindowVulkan(WindowBase):
         except Exception:
             Logger.exception('Window: cannot set icon')
 
-    def _update_density(self):
+    def _update_density(self) -> None:
         old_density = self._density
         self._density = self._win.get_window_pixel_density()
         if self.initialized and self._density != old_density:
             self._schedule_resize()
 
-    def _update_dpi(self):
+    def _update_dpi(self) -> None:
         if self._is_desktop:
             self.dpi = self._win.get_window_display_scale() * 96.0
 
-    def _set_minimum_size(self, *args):
+    def _set_minimum_size(self, *args: WindowBase | float) -> None:
         minimum_width = self.minimum_width
         minimum_height = self.minimum_height
         if minimum_width and minimum_height:
@@ -315,13 +331,13 @@ class WindowVulkan(WindowBase):
                 'Both Window.minimum_width and Window.minimum_height must be '
                 'bigger than 0 for the size restriction to take effect.')
 
-    def _set_always_on_top(self, *args):
+    def _set_always_on_top(self, *args: WindowBase | bool) -> None:
         self._win.set_always_on_top(self.always_on_top)
 
-    def _set_allow_screensaver(self, *args):
+    def _set_allow_screensaver(self, *args: WindowBase | bool) -> None:
         self._win.set_allow_screensaver(self.allow_screensaver)
 
-    def _schedule_resize(self):
+    def _schedule_resize(self) -> None:
         # don't use trigger here, we want to delay the resize event
         ev = self._do_resize_ev
         if ev is None:
@@ -330,12 +346,12 @@ class WindowVulkan(WindowBase):
         else:
             ev()
 
-    def _do_resize(self, dt):
+    def _do_resize(self, dt: float) -> None:
         Logger.debug('Window: Resize window to %s' % str(self.size))
         self._win.resize_window(*self._size)
         self.dispatch('on_pre_resize', *self.size)
 
-    def _sync_size_after_pause(self):
+    def _sync_size_after_pause(self) -> None:
         # A resize that arrives while paused is dropped with every other
         # event of the pause: read the size back instead.
         size = self._win.window_size
@@ -351,7 +367,7 @@ class WindowVulkan(WindowBase):
     # -------------------------------------------------------------------------
     # Commands
 
-    def close(self):
+    def close(self) -> None:
         # Not WindowBase.close(): it empties Kivy's texture, image and
         # shader caches because their GL objects die with the window's
         # context. Here they do not: the device outlives every window, and
@@ -365,61 +381,61 @@ class WindowVulkan(WindowBase):
     # may have been drawn since this one was, so each of these names its own
     # first.
 
-    def on_draw(self):
+    def on_draw(self) -> None:
         self._win.make_current()
         super().on_draw()
 
-    def clear(self):
+    def clear(self) -> None:
         self._win.make_current()
         super().clear()
 
-    def update_viewport(self):
+    def update_viewport(self) -> None:
         self._win.make_current()
         super().update_viewport()
 
-    def maximize(self):
+    def maximize(self) -> None:
         if self._is_desktop:
             self._win.maximize_window()
         else:
             Logger.warning('Window: maximize() is used only on desktop OSes.')
 
-    def minimize(self):
+    def minimize(self) -> None:
         if self._is_desktop:
             self._win.minimize_window()
         else:
             Logger.warning('Window: minimize() is used only on desktop OSes.')
 
-    def restore(self):
+    def restore(self) -> None:
         if self._is_desktop:
             self._win.restore_window()
         else:
             Logger.warning('Window: restore() is used only on desktop OSes.')
 
-    def hide(self):
+    def hide(self) -> None:
         if self._is_desktop:
             self._win.hide_window()
         else:
             Logger.warning('Window: hide() is used only on desktop OSes.')
 
-    def show(self):
+    def show(self) -> None:
         if self._is_desktop:
             self._win.show_window()
         else:
             Logger.warning('Window: show() is used only on desktop OSes.')
 
-    def raise_window(self):
+    def raise_window(self) -> None:
         if self._is_desktop:
             self._win.raise_window()
         else:
             Logger.warning('Window: show() is used only on desktop OSes.')
 
-    def set_title(self, title):
+    def set_title(self, title: str) -> None:
         self._win.set_window_title(title)
 
-    def set_icon(self, filename):
+    def set_icon(self, filename: str) -> None:
         self._win.set_window_icon(str(filename))
 
-    def screenshot(self, *largs, **kwargs):
+    def screenshot(self, *largs: str, **kwargs: str) -> str | None:
         filename = super().screenshot(*largs, **kwargs)
         if filename is None:
             return
@@ -453,7 +469,7 @@ class WindowVulkan(WindowBase):
         Logger.debug('Window: Screenshot saved at <%s>' % filename)
         return filename
 
-    def flip(self):
+    def flip(self) -> None:
         self._win.flip()
         super().flip()
 
@@ -464,44 +480,44 @@ class WindowVulkan(WindowBase):
             if app is not None:
                 app._trigger_ready_once()
 
-    def set_system_cursor(self, cursor_name):
+    def set_system_cursor(self, cursor_name: str) -> bool:
         return self._win.set_system_cursor(cursor_name)
 
-    def _get_window_pos(self):
+    def _get_window_pos(self) -> tuple[int, int]:
         return self._win.get_window_pos()
 
-    def _set_window_pos(self, x, y):
+    def _set_window_pos(self, x: float, y: float) -> None:
         self._win.set_window_pos(x, y)
 
-    def _get_window_opacity(self):
+    def _get_window_opacity(self) -> float:
         return self._win.get_window_opacity()
 
-    def _set_window_opacity(self, opacity):
+    def _set_window_opacity(self, opacity: float) -> bool | None:
         if self.opacity != opacity:
             return self._win.set_window_opacity(opacity)
 
-    def _get_window_native_handle(self):
+    def _get_window_native_handle(self) -> int | None:
         return self._win.get_native_handle()
 
-    def get_window_info(self):
+    def get_window_info(self) -> WindowInfomacOS | WindowInfoiOS | None:
         return self._win.get_window_info()
 
-    def _set_cursor_state(self, value):
+    def _set_cursor_state(self, value: bool) -> None:
         self._win.set_cursor_visible(value)
 
-    def grab_mouse(self):
+    def grab_mouse(self) -> None:
         self._win.grab_mouse(True)
 
-    def ungrab_mouse(self):
+    def ungrab_mouse(self) -> None:
         self._win.grab_mouse(False)
 
-    def get_system_theme(self):
+    def get_system_theme(self) -> str:
         return self._win.get_system_theme()
 
     # -------------------------------------------------------------------------
     # Events
 
-    def _event_filter(self, action, *largs):
+    def _event_filter(self, action: str, *largs: int) -> int:
         from kivy.app import App
         if action == 'app_terminating':
             EventLoop.quit = True
@@ -546,14 +562,14 @@ class WindowVulkan(WindowBase):
 
         return 0
 
-    def _fix_mouse_pos(self, x, y):
+    def _fix_mouse_pos(self, x: float, y: float) -> tuple[float, float]:
         self.mouse_pos = (
             x * self._density,
             (self.system_size[1] - 1 - y) * self._density
         )
         return x, y
 
-    def mainloop(self):
+    def mainloop(self) -> None:
         # While paused (mobile), nothing runs: wait for the events the
         # filter does not handle and drop them.
         paused = self._pause_loop
@@ -766,7 +782,8 @@ class WindowVulkan(WindowBase):
             else:
                 Logger.trace('WindowVulkan: Unhandled event %s' % str(event))
 
-    def _dispatch_drop_event(self, action, args):
+    def _dispatch_drop_event(
+            self, action: str, args: tuple[bytes, ...]) -> None:
         x, y = (0, 0) if self._drop_pos is None else self._drop_pos
         if action == 'dropfile':
             self.dispatch('on_drop_file', args[0], x, y)
@@ -780,7 +797,8 @@ class WindowVulkan(WindowBase):
             self._drop_pos = None
             self.dispatch('on_drop_end', x, y)
 
-    def _collide_and_dispatch_cursor_enter(self, x, y):
+    def _collide_and_dispatch_cursor_enter(
+            self, x: float, y: float) -> bool | None:
         # x, y are relative to window left/top position
         w, h = self._win.window_size
         if 0 <= x < w and 0 <= y < h:
@@ -790,7 +808,7 @@ class WindowVulkan(WindowBase):
                 self.dispatch('on_cursor_enter')
             return True
 
-    def do_pause(self):
+    def do_pause(self) -> None:
         # desktop style pause: wait for the window to come back
         from kivy.app import App
         from kivy.base import stopTouchApp
@@ -822,16 +840,16 @@ class WindowVulkan(WindowBase):
     # -------------------------------------------------------------------------
     # Keyboard
 
-    def _update_modifiers_state(self):
+    def _update_modifiers_state(self) -> None:
         self._update_modifiers(self._win.get_current_key_modifiers())
 
-    def _update_modifiers(self, mods=None):
+    def _update_modifiers(self, mods: int | None = None) -> None:
         if mods is None:
             return
         # ``mods`` is the KMOD_* bitmask. On a key down it already includes
         # the pressed key, if that is a modifier. Never compare key codes
         # with KMOD_*: they are unrelated values that overlap.
-        modifiers = set()
+        modifiers: set[str] = set()
 
         if mods & (KMOD_RSHIFT | KMOD_LSHIFT):
             modifiers.add('shift')
@@ -849,8 +867,9 @@ class WindowVulkan(WindowBase):
         self._modifiers = list(modifiers)
 
     def request_keyboard(
-            self, callback, target, input_type='text',
-            keyboard_suggestions=True):
+            self, callback: Callable[[], None], target: Widget,
+            input_type: str = 'text',
+            keyboard_suggestions: bool = True) -> Keyboard:
         self._vulkan_keyboard = super().request_keyboard(
             callback, target, input_type, keyboard_suggestions)
         self._win.show_keyboard(
@@ -862,21 +881,21 @@ class WindowVulkan(WindowBase):
         Clock.schedule_interval(self._check_keyboard_shown, 1 / 5.)
         return self._vulkan_keyboard
 
-    def release_keyboard(self, *largs):
+    def release_keyboard(self, *largs: Widget | None) -> bool:
         super().release_keyboard(*largs)
         self._win.hide_keyboard()
         self._vulkan_keyboard = None
         return True
 
-    def _check_keyboard_shown(self, dt):
+    def _check_keyboard_shown(self, dt: float) -> bool | None:
         if self._vulkan_keyboard is None:
             return False
         if not self._win.is_keyboard_shown():
             self._vulkan_keyboard.release()
 
-    def map_key(self, original_key, new_key):
+    def map_key(self, original_key: int, new_key: int) -> None:
         self.key_map[original_key] = new_key
 
-    def unmap_key(self, key):
+    def unmap_key(self, key: int) -> None:
         if key in self.key_map:
             del self.key_map[key]

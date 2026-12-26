@@ -12,6 +12,8 @@
 # searches. ``vkgl_api.cpp`` defines the functions; a definition whose
 # signature drifts from cgl.pxd then fails to compile instead of being called
 # through the wrong pointer type.
+from __future__ import annotations
+
 import re
 from os.path import abspath, dirname, exists, join
 
@@ -19,7 +21,7 @@ here = dirname(abspath(__file__))
 pxd = open(join(here, '..', '..', 'graphics', 'cgl.pxd')).read()
 
 body = pxd.split('ctypedef struct GLES2_Context:')[1].split('\n\n')[0]
-functions = []
+functions: list[tuple[str, str, str]] = []
 for line in body.strip().splitlines():
     line = line.strip().replace(' nogil', '')
     match = re.match(r'(.+?)\(__stdcall \*(\w+)\)\((.*)\)$', line)

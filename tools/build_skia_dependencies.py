@@ -40,6 +40,8 @@
 # ``KIVY_DEPS_ROOT`` (default ``./kivy-dependencies`` in the Kivy checkout) is
 # read from the environment when ``--deps-root`` is not given.
 
+from __future__ import annotations
+
 import argparse
 import os
 import shutil
@@ -47,9 +49,13 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_vulkan_dependencies as common  # noqa: E402
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 common.LOG_NAME = 'skia-deps'
 log = common.log
@@ -60,12 +66,12 @@ DependencyError = common.DependencyError
 # What is built
 
 #: Upstream Skia: (repository, commit). The commit is on ``chrome/m144``.
-SKIA = (
+SKIA: tuple[str, str] = (
     'https://skia.googlesource.com/skia.git',
     '2708a1b1540e59b8e3407405b0c991a5c7b69523')
 
 #: The paths of Skia's ``DEPS`` this configuration compiles.
-SKIA_DEPS = (
+SKIA_DEPS: tuple[str, ...] = (
     'third_party/externals/freetype',
     'third_party/externals/libjpeg-turbo',
     'third_party/externals/libpng',
@@ -77,7 +83,7 @@ SKIA_DEPS = (
 )
 
 #: gn arguments of every platform.
-GN_ARGS = (
+GN_ARGS: tuple[str, ...] = (
     'is_official_build=true',
     'is_debug=false',
 
@@ -131,10 +137,10 @@ GN_ARGS = (
 RTTI = 'extra_cflags_cc=["-frtti"]'
 
 #: A define of the library's own build, not for what uses it.
-PRIVATE_DEFINES = ('SKIA_IMPLEMENTATION=1',)
+PRIVATE_DEFINES: tuple[str, ...] = ('SKIA_IMPLEMENTATION=1',)
 
 #: Where the headers are in Skia's tree. ``include`` reaches into skcms.
-HEADER_DIRECTORIES = ('include', 'modules/skcms')
+HEADER_DIRECTORIES: tuple[str, ...] = ('include', 'modules/skcms')
 
 
 @dataclass(frozen=True)
@@ -142,11 +148,11 @@ class Platform:
     #: gn's ``target_os``.
     target_os: str
     #: What ``--arch`` accepts -> gn's ``target_cpu``.
-    cpus: dict
+    cpus: dict[str, str]
     #: gn arguments on top of ``GN_ARGS``. ``{ndk}`` is replaced.
-    gn_args: tuple = ()
+    gn_args: tuple[str, ...] = ()
     #: The platform can only be built on these hosts.
-    hosts: tuple = ('macos', 'linux', 'windows')
+    hosts: tuple[str, ...] = ('macos', 'linux', 'windows')
     #: An ``--arch`` that means every one of ``cpus`` joined in one library
     #: (``lipo``). Empty: the platform has no such thing.
     joined: str = ''
@@ -158,7 +164,7 @@ class Platform:
 
 
 #: One row per platform. This is the only place platforms differ.
-PLATFORMS = {
+PLATFORMS: dict[str, Platform] = {
     'macos': Platform(
         target_os='mac',
         cpus={'x86_64': 'x64', 'arm64': 'arm64'},
@@ -213,19 +219,19 @@ class Job:
     #: The name the library is installed under ('' , an arch, or the
     #: platform's ``joined``) and the architectures built for it.
     arch: str
-    cpus: tuple
+    cpus: tuple[str, ...]
     dist: Path
     build_root: Path
     clean: bool = False
     jobs: int = 0
-    copied: list = field(default_factory=list)
+    copied: list[Path] = field(default_factory=list)
 
     @property
-    def lib_dir(self):
+    def lib_dir(self) -> Path:
         return self.dist / self.platform.lib_dir.format(arch=self.arch)
 
 
-def fetch(source, log_path):
+def fetch(source: Path, log_path: Path) -> Path:
     url, ref = SKIA
     common.fetch_source(url, ref, source, log_path)
     pinned = common.read_deps(source / 'DEPS')
@@ -243,7 +249,7 @@ def fetch(source, log_path):
     return gn
 
 
-def gn_arguments(job, cpu):
+def gn_arguments(job: Job, cpu: str) -> list[str]:
     ndk = os.environ.get('ANDROID_NDK_HOME', '')
     if '{ndk}' in ''.join(job.platform.gn_args) and not ndk:
         raise DependencyError('ANDROID_NDK_HOME is not set')
@@ -255,7 +261,7 @@ def gn_arguments(job, cpu):
     return args
 
 
-def read_defines(gn, source, tree):
+def read_defines(gn: Path, source: Path, tree: Path) -> list[str]:
     # The defines the library's own sources are compiled with, without the
     # one that says "this is Skia itself".
     result = subprocess.run(
@@ -268,7 +274,9 @@ def read_defines(gn, source, tree):
             if line.strip() and line.strip() not in PRIVATE_DEFINES]
 
 
-def build_one(job, gn, source, cpu, log_path):
+def build_one(
+        job: Job, gn: Path, source: Path, cpu: str,
+        log_path: Path) -> tuple[Path, list[str], Path]:
     # Returns (the library, its defines, the build tree) of one architecture.
     tree = source / 'out' / '{}-{}'.format(job.platform_name, cpu)
     log('building Skia for {} {} ({})'.format(job.platform_name, cpu, tree))
@@ -286,12 +294,12 @@ def build_one(job, gn, source, cpu, log_path):
     return library, read_defines(gn, source, tree), tree
 
 
-def install_headers(job, source):
+def install_headers(job: Job, source: Path) -> None:
     root = job.dist / 'include' / 'skia'
     if root.exists():
         shutil.rmtree(root)
 
-    def not_headers(directory, names):
+    def not_headers(directory: str, names: list[str]) -> list[str]:
         return [name for name in names
                 if not os.path.isdir(os.path.join(directory, name))
                 and not name.endswith('.h')]
@@ -302,7 +310,7 @@ def install_headers(job, source):
     job.copied.append(root)
 
 
-def build(job):
+def build(job: Job) -> None:
     if host_platform() not in job.platform.hosts:
         raise DependencyError(
             'Skia for {} is built on {}, not on {}'.format(
@@ -343,7 +351,7 @@ def build(job):
 # -----------------------------------------------------------------------------
 # Command line
 
-def print_platforms():
+def print_platforms() -> None:
     url, ref = SKIA
     print('Skia {} ({})'.format(ref, url))
     for name, platform in PLATFORMS.items():
@@ -359,9 +367,11 @@ def print_platforms():
         print('    ' + path)
 
 
-def resolve_archs(platform_name, platform, asked):
+def resolve_archs(
+        platform_name: str, platform: Platform,
+        asked: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
     # [(name installed under, architectures built for it)]
-    def one(arch):
+    def one(arch: str) -> tuple[str, tuple[str, ...]]:
         if arch == platform.joined and arch:
             return arch, tuple(platform.cpus)
         if arch not in platform.cpus:
@@ -393,7 +403,7 @@ def resolve_archs(platform_name, platform, asked):
     return [one(common.host_arch())]
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     kivy_root = Path(__file__).resolve().parent.parent
 
     parser = argparse.ArgumentParser(
