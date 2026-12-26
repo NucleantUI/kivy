@@ -582,9 +582,10 @@ cdef dict _host_values(VkShader shader, int *px):
     if 'mouse' in wants or 'mouseInfo' in wants:
         window = EventLoop.window
         if window is not None:
+            # In the pixels of the canvas, from its top left corner.
             mouse_x, mouse_y = window.mouse_pos
             mouse_x -= px[0]
-            mouse_y -= px[1]
+            mouse_y = px[1] + px[3] - mouse_y
         values['mouse'] = (mouse_x, mouse_y)
         values['mouseInfo'] = (mouse_x, mouse_y, 0., 0.)
     if 'projection_mat' in wants or 'modelview_mat' in wants or \

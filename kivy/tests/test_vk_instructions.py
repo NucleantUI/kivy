@@ -259,6 +259,23 @@ def test_a_canvas_with_a_rectangle_is_that_part_of_the_picture():
     assert near(at(fbo, 47, 8), (251, 247, 16, 255))
 
 
+def test_the_pointer_is_given_from_the_top_left_of_the_canvas(window):
+    was = window.mouse_pos
+    try:
+        # Kivy counts its y from the bottom of the window.
+        window.mouse_pos = (48, 48)
+        fbo = make_fbo(64, 64)
+        with fbo:
+            context = VkRenderContext(spirv('pointer'), rect=(32, 0, 32, 64))
+        with context:
+            VkDraw()
+        # 16 of 32 pixels across the canvas, 16 of 64 down it.
+        assert near(at(fbo, 48, 32), (128, 64, 0, 255))
+        assert at(fbo, 16, 32) == BLACK
+    finally:
+        window.mouse_pos = was
+
+
 def test_a_mesh_is_placed_by_kivys_matrices():
     fbo = make_fbo(64, 64)
     with fbo:

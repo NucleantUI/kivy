@@ -159,8 +159,9 @@ class VkShader:
     * **What the host knows**, written into any other block that has a
       member of the name: ``timeInfo`` (seconds, seconds of the last frame,
       frames, 0), ``res`` (width and height of the canvas in pixels, 0, 0),
-      ``mouseInfo`` (the pointer's x and y in the canvas, 0, 0), and
-      likewise ``time``, ``resolution`` and ``mouse``; ``projection_mat``,
+      ``mouseInfo`` (the pointer's x and y in the pixels of the canvas,
+      from its top left corner, 0, 0), and likewise ``time``,
+      ``resolution`` and ``mouse``; ``projection_mat``,
       ``modelview_mat`` and ``opacity`` as Kivy has them where the shader
       draws, the projection made for Vulkan's clip space.
     * **Textures**, by :meth:`set_texture`.
