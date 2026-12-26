@@ -275,7 +275,13 @@ class VkShader:
         `input`: :class:`ShaderInput` or bytes, defaults to None
             See :attr:`input`.
         `textures`: mapping, defaults to None
-            Name to texture, each as for :meth:`set_texture`.
+            The textures the shader samples, beside its input: name to
+            texture, each as for :meth:`set_texture`. For a shader of
+            PySpirv, the names of the ``Texture`` parameters of its
+            ``main``::
+
+                # def main(uv: float2, look: Mix, paper: Texture) -> float4
+                VkShader('mix.spv', input=Mix(), textures={'paper': paper})
         `animated`: bool, defaults to False
             See :attr:`animated`.
         `input_block`: str or int, defaults to None
@@ -297,7 +303,7 @@ class VkShader:
       ``resolution`` and ``mouse``; ``projection_mat``,
       ``modelview_mat`` and ``opacity`` as Kivy has them where the shader
       draws, the projection made for Vulkan's clip space.
-    * **Textures**, by :meth:`set_texture`.
+    * **Textures**, by name: `textures`, :meth:`set_texture`.
     * **The picture of the canvas**, for a post shader: handed to the
       sampler called ``uContent``, or else to the first sampler with no
       texture. A compute shader writes the new picture into its storage
@@ -378,15 +384,25 @@ class VkShader:
     ) -> None:
         '''Give the sampler `name` a texture: a :class:`VkImage`, a
         :class:`VkCanvas` (the image it has made), a texture of Kivy's, or
-        a list of them for an array of samplers. None takes it away.
+        a sequence of them for an array of samplers. None takes it away.
 
         `name` is the sampler's, or PySpirv's parameter for it (``'a'`` for
-        ``uTex_a``).
+        ``uTex_a``), or its index in :attr:`resources`.
 
-        A texture is sampled as it is stored, all of it: (0, 0) is the
-        start of its first row. That is the top row of an image and of a
-        picture Kivy loaded, and the bottom row of a texture Kivy drew
-        into or was handed a buffer for.'''
+        Every texture is handed over the same way round, whatever it is:
+        as the picture it shows, (0, 0) at the start of its top row, all of
+        it. That is how an image and a picture Kivy loaded are stored, and
+        they are sampled as they are, a texture of Kivy's with the wrapping
+        and the filters it was given. A texture of Kivy's that is stored
+        the other way round (one an ``Fbo`` drew into, one handed a buffer)
+        or that is a region of a larger one is copied into an image first:
+        when it is given, at :meth:`update`, and once in every frame the
+        shader draws in. The copy is sampled linear, clamped to its edges.
+
+        For PySpirv that is ``textures-top-down = true``.
+
+        Raises ``KeyError`` for a name the shader has no sampler of, and
+        ``TypeError`` for what is not a texture.'''
 
     def set_block(
         self, name: str | int, data: ShaderInput | BytesLike | None
@@ -402,8 +418,9 @@ class VkShader:
 
         Needed after changing the input object itself, or the bytes of a
         bytearray that was given: setting :attr:`input`, a texture or a
-        block does it. What :meth:`ShaderInput.pack` raises is raised
-        here.'''
+        block does it. Also after what a texture holds has changed, for
+        the shader to draw with it now. What :meth:`ShaderInput.pack`
+        raises is raised here.'''
 
 
 class VkInstruction(Instruction):
@@ -477,11 +494,22 @@ class VkCanvas(Canvas):
 
     def add_post_shader(
         self, shader: VkShader | ShaderSource, vertices: int = 6,
-        instances: int = 1,
+        instances: int = 1, *,
+        input: ShaderInput | BytesLike | None = None,
+        textures: Mapping[str, TextureGiven] | None = None,
+        animated: bool = False,
+        input_block: str | int | None = None,
     ) -> VkShader:
         '''Add a shader that makes a new picture of the canvas's, after the
         ones already added. Returns the :class:`VkShader`, which is
-        `shader` or made of it (a path, bytes).
+        `shader` or made of it (a path, bytes) with `input`, `textures`,
+        `animated` and `input_block` as :class:`VkShader` takes them::
+
+            canvas.add_post_shader(
+                'mix.spv', input=Mix(), textures={'paper': paper})
+
+        A :class:`VkShader` has those set on itself: giving them here with
+        one is a ``ValueError``.
 
         A compute shader is run over the whole picture: it samples the one
         it is handed and writes the new one. A graphics shader is drawn
