@@ -639,8 +639,10 @@ VkFramebuffer Context::makeVkFramebuffer(VkRenderPass pass, Image &color, Image 
     return framebuffer;
 }
 
-/* The bound framebuffer, ready to render into. */
+/* The bound framebuffer, ready to render into; or the target of the direct
+   part that stands in for it. */
 bool Context::currentTarget(RenderTarget *out) {
+    if (directTarget(*this, out)) return true;
     if (boundFramebuffer == 0) {
         if (!surface || !surface->color || !surface->depthStencil) return false;
         VkRenderPass pass = frame.renderPass(surface->color->format, surface->depthStencil->format);
@@ -717,14 +719,18 @@ void Context::clear(GLbitfield mask) {
 }
 
 /* The scissor box when the test is on, else the whole target, cut to the
-   target. GL's window y and the image's y count the same rows, so no flip. */
+   target. GL's window y and the image's y count the same rows, so no flip,
+   but for a target of the direct part, whose rows run the other way. */
 bool Context::clipRect(const RenderTarget &target, VkRect2D *out) {
-    int x0 = 0, y0 = 0, x1 = target.color->width, y1 = target.color->height;
+    const int height = target.color->height;
+    int x0 = 0, y0 = 0, x1 = target.color->width, y1 = height;
     if (scissorTest) {
-        x0 = std::max(x0, (int)scissorBox[0]);
-        y0 = std::max(y0, (int)scissorBox[1]);
-        x1 = std::min(x1, (int)scissorBox[0] + (int)scissorBox[2]);
-        y1 = std::min(y1, (int)scissorBox[1] + (int)scissorBox[3]);
+        const int left = (int)scissorBox[0] - target.originX, bottom = (int)scissorBox[1] - target.originY;
+        const int right = left + (int)scissorBox[2], top = bottom + (int)scissorBox[3];
+        x0 = std::max(x0, left);
+        x1 = std::min(x1, right);
+        y0 = std::max(y0, target.topDown ? height - top : bottom);
+        y1 = std::min(y1, target.topDown ? height - bottom : top);
     }
     if (x1 <= x0 || y1 <= y0) return false;
     out->offset = {x0, y0};
@@ -742,6 +748,9 @@ void Context::readPixels(
     if (!currentTarget(&target)) return setError(GL_INVALID_FRAMEBUFFER_OPERATION);
     if (!pixels || width == 0 || height == 0) return;
     Image &image = *target.color;
+    /* In the target's own pixels, GL's rows counting from the bottom. */
+    x -= target.originX;
+    y -= target.originY;
     const int x0 = std::max(0, (int)x), y0 = std::max(0, (int)y);
     const int x1 = std::min(image.width, (int)x + (int)width), y1 = std::min(image.height, (int)y + (int)height);
     if (x1 <= x0 || y1 <= y0) return;
@@ -756,7 +765,7 @@ void Context::readPixels(
     VkBufferImageCopy region{};
     region.bufferOffset = slot.offset;
     region.imageSubresource = colorLayers(0);
-    region.imageOffset = {x0, y0, 0};
+    region.imageOffset = {x0, target.topDown ? image.height - y1 : y0, 0};
     region.imageExtent = {(uint32_t)copyWidth, (uint32_t)copyHeight, 1};
     vkCmdCopyImageToBuffer(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.buffer, 1, &region);
     VkBufferMemoryBarrier barrier{};
@@ -778,7 +787,9 @@ void Context::readPixels(
     const uint8_t *source = slot.pointer;
     uint8_t *destination = (uint8_t *)pixels;
     for (int row = 0; row < copyHeight; row++) {
-        const uint8_t *s = source + (size_t)row * copyWidth * 4;
+        /* GL's row `y0 + row`: the copy has it last when the target's rows
+           run from the top. */
+        const uint8_t *s = source + (size_t)(target.topDown ? copyHeight - 1 - row : row) * copyWidth * 4;
         uint8_t *d = destination + (size_t)(y0 - y + row) * rowBytes + (size_t)(x0 - x) * components;
         if (components == 4) {
             std::memcpy(d, s, (size_t)copyWidth * 4);

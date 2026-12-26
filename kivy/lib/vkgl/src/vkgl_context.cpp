@@ -34,6 +34,7 @@ void Context::destroy() {
     frame.submit();
     vkDeviceWaitIdle(device.device);
 
+    directDestroyAll(*this);
     while (!surfaces.empty()) destroySurface(surfaces.back());
     for (auto &entry : programs) destroyPipelineObjects(*entry.second);
     programs.clear();

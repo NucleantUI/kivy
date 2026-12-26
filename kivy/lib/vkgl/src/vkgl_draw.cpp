@@ -134,12 +134,12 @@ static VkBlendOp blendOp(GLenum value) {
 }
 
 /* GL_NEVER...GL_ALWAYS are in VkCompareOp's order. */
-static VkCompareOp compareOp(GLenum value) {
+VkCompareOp vulkanCompareOp(GLenum value) {
     if (value >= GL_NEVER && value <= GL_ALWAYS) return (VkCompareOp)(value - GL_NEVER);
     return VK_COMPARE_OP_ALWAYS;
 }
 
-static VkStencilOp stencilOp(GLenum value) {
+VkStencilOp vulkanStencilOp(GLenum value) {
     switch (value) {
     case GL_ZERO: return VK_STENCIL_OP_ZERO;
     case GL_REPLACE: return VK_STENCIL_OP_REPLACE;
@@ -360,12 +360,15 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
     for (const Bound &entry : vertexBuffers) {
         vkCmdBindVertexBuffers(cmd, entry.binding, 1, &entry.buffer, &entry.offset);
     }
-    /* No flip: see vkgl_glsl.cpp. */
+    /* No flip: see vkgl_glsl.cpp. Into a target of the direct part, whose
+       rows run the other way, through a viewport turned over. */
     VkViewport vkViewport{};
-    vkViewport.x = (float)viewport[0];
-    vkViewport.y = (float)viewport[1];
+    const float viewportY = (float)(viewport[1] - target.originY);
+    const float viewportHeight = (float)std::max(1, (int)viewport[3]);
+    vkViewport.x = (float)(viewport[0] - target.originX);
+    vkViewport.y = target.topDown ? (float)target.color->height - viewportY : viewportY;
     vkViewport.width = (float)std::max(1, (int)viewport[2]);
-    vkViewport.height = (float)std::max(1, (int)viewport[3]);
+    vkViewport.height = target.topDown ? -viewportHeight : viewportHeight;
     vkViewport.minDepth = 0;
     vkViewport.maxDepth = 1;
     vkCmdSetViewport(cmd, 0, 1, &vkViewport);
@@ -407,6 +410,7 @@ VkPipeline Context::pipelineFor(
         (uint64_t)useStencil,
         (uint64_t)(cullFace ? cullFaceMode : (GLenum)GL_NONE),
         (uint64_t)frontFace,
+        (uint64_t)target.topDown,
     };
     if (blend) {
         numbers.insert(
@@ -469,8 +473,10 @@ VkPipeline Context::pipelineFor(
         }
     }
     /* The image is drawn upside down from Vulkan's point of view (no y
-       flip), which reverses every triangle's winding. */
-    raster.frontFace = frontFace == GL_CCW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+       flip), which reverses every triangle's winding; the viewport turned
+       over for a target of the direct part reverses it back. */
+    raster.frontFace = (frontFace == GL_CCW) != target.topDown ? VK_FRONT_FACE_CLOCKWISE
+                                                               : VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
     VkPipelineMultisampleStateCreateInfo multisample{};
     multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
@@ -478,10 +484,10 @@ VkPipeline Context::pipelineFor(
 
     auto stencilState = [](const StencilFace &face) {
         VkStencilOpState state{};
-        state.failOp = stencilOp(face.fail);
-        state.passOp = stencilOp(face.pass);
-        state.depthFailOp = stencilOp(face.depthFail);
-        state.compareOp = compareOp(face.function);
+        state.failOp = vulkanStencilOp(face.fail);
+        state.passOp = vulkanStencilOp(face.pass);
+        state.depthFailOp = vulkanStencilOp(face.depthFail);
+        state.compareOp = vulkanCompareOp(face.function);
         /* Dynamic; set at each draw. */
         state.compareMask = 0xFF;
         state.writeMask = 0xFF;
@@ -492,7 +498,7 @@ VkPipeline Context::pipelineFor(
     depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     depthStencil.depthTestEnable = useDepth;
     depthStencil.depthWriteEnable = depthMask && useDepth;
-    depthStencil.depthCompareOp = useDepth ? compareOp(depthFunc) : VK_COMPARE_OP_ALWAYS;
+    depthStencil.depthCompareOp = useDepth ? vulkanCompareOp(depthFunc) : VK_COMPARE_OP_ALWAYS;
     depthStencil.stencilTestEnable = useStencil;
     depthStencil.front = stencilState(stencilFront);
     depthStencil.back = stencilState(stencilBack);

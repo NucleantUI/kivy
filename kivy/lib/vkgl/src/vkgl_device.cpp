@@ -118,6 +118,7 @@ bool Device::create(const std::string &driver, std::string &error) {
             if (families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
                 physicalDevice = candidate;
                 queueFamilyIndex = index;
+                hasCompute = (families[index].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
                 found = true;
                 break;
             }

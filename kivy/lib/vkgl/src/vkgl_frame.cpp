@@ -49,8 +49,8 @@ bool StreamArena::allocate(VkDeviceSize size, VkDeviceSize alignment, ArenaSlot 
         info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         info.size = chunk.size;
         info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                     VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                     VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(device->device, &info, nullptr, &chunk.buffer) != VK_SUCCESS) return false;
         VkMemoryRequirements requirements{};
@@ -277,7 +277,13 @@ static void layoutUse(VkImageLayout layout, VkAccessFlags *access, VkPipelineSta
         break;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
         *access = VK_ACCESS_SHADER_READ_BIT;
-        *stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        *stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_GENERAL:
+        /* An image a shader of the direct part writes. */
+        *access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        *stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         break;
     case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
         *access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -328,14 +334,17 @@ VkDescriptorSet Frame::allocateSet(VkDescriptorSetLayout layout) {
             currentPool++;
             continue;
         }
-        VkDescriptorPoolSize sizes[2] = {
+        /* The last two are the direct part's. */
+        VkDescriptorPoolSize sizes[4] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1024},
             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256},
         };
         VkDescriptorPoolCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         info.maxSets = 1024;
-        info.poolSizeCount = 2;
+        info.poolSizeCount = 4;
         info.pPoolSizes = sizes;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         if (vkCreateDescriptorPool(device->device, &info, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;

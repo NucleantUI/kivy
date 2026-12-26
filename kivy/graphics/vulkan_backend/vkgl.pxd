@@ -58,3 +58,5 @@ cdef extern from "kivy_vkgl.h" nogil:
     void vkgl_texture_set_drawer(
         uint32_t name, void *drawer, void (*release)(void *) noexcept nogil)
     void vkgl_at_shutdown(void (*callback)() noexcept nogil)
+
+    const void *vkgl_direct_table()

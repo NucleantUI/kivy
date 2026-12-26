@@ -1460,6 +1460,12 @@ graphics_dependencies = {
         'vertex.pxd', 'transformation.pxd', 'context.pxd',
         'gl_debug_logger.pxi'],
     'stencil_instructions.pxd': ['instructions.pxd'],
+    'vk_instructions.pxd': [
+        'instructions.pxd', 'vulkan_backend/vkgl_direct.pxd'],
+    'vk_instructions.pyx': [
+        'instructions.pxd', 'stencil_instructions.pxd', 'texture.pxd',
+        'transformation.pxd', 'vulkan_backend/vkgl_direct.pxd',
+        'vulkan_backend/vulkan_context.pxd'],
     'stencil_instructions.pyx': [
         'config.pxi', 'opcodes.pxi', 'cgl.pxd',
         'gl_debug_logger.pxi'],
@@ -1751,8 +1757,9 @@ if c_options['use_vulkan']:
         run_name='__main__')
     vkgl_sources = [
         'vkgl_api.cpp', 'vkgl_context.cpp', 'vkgl_device.cpp',
-        'vkgl_draw.cpp', 'vkgl_frame.cpp', 'vkgl_glsl.cpp',
-        'vkgl_images.cpp', 'vkgl_programs.cpp', 'vkgl_surface.cpp',
+        'vkgl_direct.cpp', 'vkgl_draw.cpp', 'vkgl_frame.cpp',
+        'vkgl_glsl.cpp', 'vkgl_images.cpp', 'vkgl_programs.cpp',
+        'vkgl_spirv.cpp', 'vkgl_surface.cpp',
         # The one file that differs between platforms.
         VULKAN_PLATFORMS[platform]['platform_source'],
     ]
@@ -1765,6 +1772,8 @@ if c_options['use_vulkan']:
                 'graphics/vulkan_backend/vulkan_context.pxd',
                 'graphics/vulkan_backend/vkgl.pxd',
                 'lib/vkgl/include/kivy_vkgl.h',
+                'lib/vkgl/include/kivy_vkgl_direct.h',
+                'lib/vkgl/src/vkgl_direct.h',
                 'lib/vkgl/src/vkgl_internal.h',
                 'lib/vkgl/src/vkgl_platform.h',
                 'lib/vkgl/src/vkgl_gl_protos.h',
@@ -1774,6 +1783,13 @@ if c_options['use_vulkan']:
     sources['graphics/cgl_backend/cgl_vulkan.pyx'] = merge(
         base_flags, gl_flags_base, {
             'depends': ['graphics/vulkan_backend/vulkan_context.pxd'],
+        })
+    # Instructions drawn with Vulkan itself. It has the types of the
+    # direct part's header and links nothing: its functions come as a
+    # table from vulkan_context.
+    sources['graphics/vk_instructions.pyx'] = merge(
+        base_flags, gl_flags_base, {
+            'include_dirs': [join(src_path, 'kivy', 'lib', 'vkgl', 'include')],
         })
     # The native window. It links nothing of Vulkan: the surface is made by
     # vulkan_context, from the address of what the window gives.

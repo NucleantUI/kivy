@@ -110,6 +110,10 @@ cdef void vulkan_at_shutdown(void (*callback)() noexcept nogil) noexcept nogil:
     vkgl.vkgl_at_shutdown(callback)
 
 
+cdef const void *vulkan_direct_table() noexcept nogil:
+    return vkgl.vkgl_direct_table()
+
+
 cdef class VulkanSurface:
     def __cinit__(self, *args, **kwargs):
         self._surface = NULL

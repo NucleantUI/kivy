@@ -13,6 +13,8 @@
  *     pipelines and the draw                               vkgl_draw.cpp
  *   GLSL*        GLSL ES 1.00 to Vulkan GLSL 450           vkgl_glsl.cpp
  *   Surface      framebuffer 0 and the swapchain           vkgl_surface.cpp
+ *   the direct part: SPIR-V programs, targets          vkgl_direct.cpp
+ *                    (see vkgl_direct.h)                vkgl_spirv.cpp
  *   the gl* entry points and the C api                     vkgl_api.cpp
  *
  * Rules that hold everywhere:
@@ -20,7 +22,9 @@
  *   - A submit waits for its fence. Between two submits nothing is in
  *     flight, so the arena can be rewound and retired objects destroyed.
  *   - No y flip: GL's window row 0 and the image's row 0 are the same row.
- *     Front faces are inverted to make up for it; present flips.
+ *     Front faces are inverted to make up for it; present flips. The one
+ *     exception is a target of the direct part, stored the other way up
+ *     (RenderTarget::topDown), which GL's draws are turned over for.
  *   - Every color image is RGBA8.
  *   - Cache keys are serial numbers, never addresses.
  */
@@ -104,6 +108,10 @@
 #define GL_MAX_FRAGMENT_UNIFORM_VECTORS 0x8DFD
 #endif
 
+/* The direct part's objects (kivy_vkgl_direct.h, vkgl_direct.cpp). */
+struct vkgl_program;
+struct vkgl_target;
+
 namespace vkgl {
 
 constexpr int kMaxVertexAttributes = 16;
@@ -135,6 +143,8 @@ struct Device {
     VkPhysicalDeviceProperties properties{};
     /* D24S8, else D32S8, else D16S8: whichever the GPU renders to. */
     VkFormat depthStencilFormat = VK_FORMAT_UNDEFINED;
+    /* The queue runs compute shaders too. */
+    bool hasCompute = false;
     /* Window support: the surface extensions and VK_KHR_swapchain. */
     bool hasSurfaceExtensions = false;
     bool hasSwapchain = false;
@@ -392,6 +402,13 @@ struct RenderTarget {
     Image *depthStencil = nullptr;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkRenderPass renderPass = VK_NULL_HANDLE;
+    /* A target of the direct part: its first row is the top of the
+       picture, where everything else GL draws into has the bottom. */
+    bool topDown = false;
+    /* Where its bottom left corner is in the pixels GL's viewport and
+       scissor box are given in. */
+    int originX = 0;
+    int originY = 0;
 };
 
 /* Where the arena put something. */
@@ -573,6 +590,16 @@ struct Context {
     void *shaderCompiler = nullptr;
     std::string shaderError;
 
+    /* MARK: The direct part (vkgl_direct.cpp) */
+    std::vector<::vkgl_program *> directPrograms;
+    std::vector<::vkgl_target *> directTargets;
+    /* The targets drawn into in place of what GL has bound, the innermost
+       last. */
+    std::vector<::vkgl_target *> targetStack;
+    ::vkgl_program *blitProgram = nullptr;
+    /* The SPIR-V of the vertex stage a fragment stage alone is given. */
+    std::vector<uint32_t> fullscreenVertex;
+
     bool create(const std::string &driver, std::string &error);
     void destroy();
 
@@ -686,6 +713,17 @@ struct Context {
 
 /* The one context; nullptr before vkgl_init. */
 extern Context *g_context;
+
+/* GL's compare functions and stencil operations as Vulkan's
+   (vkgl_draw.cpp). */
+VkCompareOp vulkanCompareOp(GLenum value);
+VkStencilOp vulkanStencilOp(GLenum value);
+
+/* The target of the direct part that stands in for what GL has bound;
+   false when none does (vkgl_direct.cpp). */
+bool directTarget(Context &context, RenderTarget *out);
+/* Destroys every program and target of the direct part. */
+void directDestroyAll(Context &context);
 
 }  // namespace vkgl
 

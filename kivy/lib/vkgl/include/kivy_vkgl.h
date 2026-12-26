@@ -173,6 +173,12 @@ void vkgl_texture_set_drawer(uint32_t name, void *drawer, void (*release)(void *
    destroyed: whoever shares the device lets go of it there. */
 void vkgl_at_shutdown(void (*callback)(void));
 
+/* MARK: - Drawing with Vulkan itself */
+
+/* The functions of the direct part: a const vkgl_direct_api *, see
+   kivy_vkgl_direct.h. */
+const void *vkgl_direct_table(void);
+
 #ifdef __cplusplus
 }
 #endif

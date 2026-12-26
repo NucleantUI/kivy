@@ -52,6 +52,10 @@ cdef void vulkan_texture_set_drawer(
 # Called once before the device is destroyed.
 cdef void vulkan_at_shutdown(void (*callback)() noexcept nogil) noexcept nogil
 
+# The functions that draw with Vulkan itself: a const vkgl_direct_api *,
+# whose type vkgl_direct.pxd has.
+cdef const void *vulkan_direct_table() noexcept nogil
+
 
 cdef class VulkanSurface:
     cdef void *_surface
