@@ -3,14 +3,15 @@ include "../include/config.pxi"
 include "opcodes.pxi"
 
 from cpython cimport array as c_array
-from cpython.buffer cimport PyBuffer_FillInfo
+from cpython.buffer cimport (
+    PyBUF_SIMPLE, PyBuffer_FillInfo, PyBuffer_Release, PyObject_GetBuffer)
 from cpython.bytearray cimport PyByteArray_AS_STRING, PyByteArray_GET_SIZE
 from cpython.bytes cimport (
     PyBytes_AS_STRING, PyBytes_FromStringAndSize, PyBytes_GET_SIZE)
 from cpython.list cimport PyList_GET_ITEM
 from cpython.mem cimport PyMem_Free, PyMem_Realloc
 from libc.math cimport ceil, floor
-from libc.stdint cimport uint32_t
+from libc.stdint cimport int32_t, uint32_t
 from libc.stdlib cimport calloc, free, malloc
 from libc.string cimport memcmp, memcpy, memset
 
@@ -198,57 +199,21 @@ cdef bytes _spirv_bytes(source):
     return data
 
 
-cdef dict _LAYOUT_CODES = {'float': 'f', 'int': 'i', 'uint': 'I', 'bool': 'I'}
+# The lists of numbers a ShaderBuffer packs, and the arrays that hold
+# such numbers as they are packed.
+cdef enum:
+    _LIST_FLOATS
+    _LIST_INTS
+    _LIST_UINTS
 
-
-cdef object _block_layout(dict resource):
-    # The members of a block as one struct.Struct: every value where the
-    # SPIR-V puts it, the bytes between them and after them skipped.
-    cdef int cursor = 0
-    cdef int at, element, vector, vectors, width
-    cdef list parts = ['<']
-    for member in resource['members']:
-        if member['count'] == 0:
-            # The list the block ends with: as long as it is made.
-            continue
-        code = _LAYOUT_CODES.get(member['base'])
-        if code is None:
-            raise ValueError(
-                'ShaderBuffer: "{}" of "{}" has no layout of numbers'.format(
-                    member['name'], _label(resource)))
-        vectors = 1
-        width = member['rows']
-        if member['columns'] > 1:
-            vectors = member['rows'] if member['row_major'] \
-                else member['columns']
-            width = member['columns'] if member['row_major'] \
-                else member['rows']
-        for element in range(member['count']):
-            for vector in range(vectors):
-                at = member['offset'] + element * member['array_stride'] + \
-                    vector * member['matrix_stride']
-                if at < cursor:
-                    raise ValueError(
-                        'ShaderBuffer: "{}" of "{}" is not laid out as '
-                        'numbers of 4 bytes, one after the other'.format(
-                            member['name'], _label(resource)))
-                if at > cursor:
-                    parts.append('{}x'.format(at - cursor))
-                parts.append('{}{}'.format(width, code))
-                cursor = at + width * 4
-    if cursor > resource['size']:
-        raise ValueError(
-            'ShaderBuffer: "{}" is not laid out as numbers of 4 '
-            'bytes'.format(_label(resource)))
-    if cursor < resource['size']:
-        parts.append('{}x'.format(resource['size'] - cursor))
-    return struct.Struct(''.join(parts))
+cdef tuple _LIST_CODES = ('f', 'i', 'I')
 
 
 cdef class ShaderBuffer:
     def __cinit__(self, *args: object, **kwargs: object) -> None:
         self._data = NULL
         self._size = 0
+        self._position = 0
         self._capacity = 0
         self._exports = 0
         self._locked = False
@@ -326,16 +291,6 @@ cdef class ShaderBuffer:
     def members(self) -> tuple[Member, ...]:
         return () if self._resource is None else self._resource['members']
 
-    @property
-    def layout(self) -> struct.Struct:
-        if self._layout is None:
-            if self._resource is None:
-                raise ValueError(
-                    'ShaderBuffer: it is not the buffer of a block, so it '
-                    'has no layout')
-            self._layout = _block_layout(self._resource)
-        return self._layout
-
     def offset_of(self, name: str) -> int:
         for member in self.members:
             if member['name'] == name:
@@ -354,6 +309,125 @@ cdef class ShaderBuffer:
 
     def reserve(self, capacity: int) -> None:
         self._reserve(capacity)
+
+    cdef char *_room(
+            self, Py_ssize_t alignment, Py_ssize_t size) except NULL:
+        # Where the next value goes: the position moved up to where the
+        # alignment of the value puts it, what is skipped zeroed, and the
+        # buffer made longer when it ends before the value does.
+        cdef Py_ssize_t at = self._position
+        cdef Py_ssize_t rest = at % alignment
+        cdef Py_ssize_t end
+        if rest:
+            at += alignment - rest
+        end = at + size
+        if end > self._size:
+            if self._locked:
+                raise ValueError(
+                    'ShaderBuffer: {} bytes at {} end after the {} bytes '
+                    'packed_size() gave'.format(size, at, self._size))
+            self._resize(end)
+        if at > self._position:
+            memset(self._data + self._position, 0, at - self._position)
+        self._position = end
+        return self._data + at
+
+    cdef int _pack_list(self, object values, int kind) except -1:
+        # Numbers of 4 bytes, one after the other.
+        cdef Py_ssize_t count, index, at
+        cdef c_array.array numbers
+        cdef float real
+        cdef int32_t whole
+        cdef uint32_t natural
+        if isinstance(values, array) and values.itemsize == 4 and \
+                values.typecode == _LIST_CODES[kind]:
+            numbers = values
+            count = len(numbers)
+            memcpy(self._room(4, count * 4), numbers.data.as_voidptr,
+                   count * 4)
+            return 0
+        count = len(values)
+        memset(self._room(4, count * 4), 0, count * 4)
+        at = self._position - count * 4
+        # It stays where it is while the values are read.
+        self._exports += 1
+        try:
+            index = 0
+            for value in values:
+                if index == count:
+                    break
+                if kind == _LIST_FLOATS:
+                    real = value
+                    memcpy(self._data + at + index * 4, &real, 4)
+                elif kind == _LIST_INTS:
+                    whole = value
+                    memcpy(self._data + at + index * 4, &whole, 4)
+                else:
+                    natural = value
+                    memcpy(self._data + at + index * 4, &natural, 4)
+                index += 1
+        finally:
+            self._exports -= 1
+        return 0
+
+    @property
+    def position(self) -> int:
+        return self._position
+
+    @position.setter
+    def position(self, position: int) -> None:
+        if position < 0:
+            raise ValueError('ShaderBuffer: a position is not negative')
+        self._position = position
+
+    def align(self, boundary: int) -> None:
+        if boundary < 1:
+            raise ValueError(
+                'ShaderBuffer: a boundary is 1 or more, not {}'.format(
+                    boundary))
+        self._room(boundary, 0)
+
+    def pack(
+            self, format: Union[struct.Struct, str],
+            *values: Union[float, int, bytes]) -> None:
+        # One call of the struct module for all the values, where the
+        # buffer is at.
+        cdef Py_ssize_t size
+        cdef Py_ssize_t at = self._position
+        cdef Py_ssize_t before = self._size
+        cdef bint named = isinstance(format, str)
+        size = struct.calcsize(format) if named else format.size
+        self._room(1, size)
+        try:
+            if named:
+                struct.pack_into(format, self, at, *values)
+            else:
+                format.pack_into(self, at, *values)
+        except BaseException:
+            self._position = at
+            self._size = before
+            raise
+
+    def pack_floats(self, values: Sequence[float]) -> None:
+        self._pack_list(values, _LIST_FLOATS)
+
+    def pack_ints(self, values: Sequence[int]) -> None:
+        self._pack_list(values, _LIST_INTS)
+
+    def pack_uints(self, values: Sequence[int]) -> None:
+        self._pack_list(values, _LIST_UINTS)
+
+    def pack_bytes(self, data: BytesLike, alignment: int = 1) -> None:
+        cdef Py_buffer view
+        if alignment < 1:
+            raise ValueError(
+                'ShaderBuffer: an alignment is 1 or more, not {}'.format(
+                    alignment))
+        PyObject_GetBuffer(data, &view, PyBUF_SIMPLE)
+        try:
+            memcpy(self._room(alignment, view.len), view.buf, view.len)
+        finally:
+            PyBuffer_Release(&view)
 
 
 cdef ShaderBuffer _buffer_for(dict resource):
@@ -377,9 +451,10 @@ cdef class _Given:
         cdef dict resource = self.resource
         cdef ShaderBuffer buffer
         if self.mode == _GIVEN_PACKS:
-            # Into a buffer that is kept: of the size the object says, or,
-            # when it leaves that to the shader, as long as the block is
-            # declared until the object says otherwise.
+            # Into a buffer that is kept, from its start: of the size the
+            # object says, or, when it leaves that to the shader, as long
+            # as the block is declared and longer by what the object
+            # packs past that.
             size = self.value.packed_size()
             buffer = self.buffer
             if buffer is None:
@@ -392,8 +467,11 @@ cdef class _Given:
                         'VkShader: packed_size() of {} is a number of bytes '
                         'or None, not {!r}'.format(
                             type(self.value).__name__, size))
-                buffer._resize(size)
+                buffer._resize(max(size, resource['size']))
                 buffer._locked = True
+            else:
+                buffer._resize(resource['size'])
+            buffer._position = 0
             self.value.pack(buffer)
             self.data = buffer
         elif self.mode == _GIVEN_COPIED:

@@ -7,6 +7,9 @@ through the OpenGL names. Shaders are SPIR-V modules (``.spv`` files, as
 PySpirv writes them), what they are given is read out of the SPIR-V, and a
 canvas can run shaders over what was drawn into it::
 
+    import struct
+    from typing import ClassVar
+
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.vk_instructions import (
         ShaderBuffer, ShaderInput, VkCanvas, VkShader)
@@ -14,18 +17,20 @@ canvas can run shaders over what was drawn into it::
 
 
     class Ripple(ShaderInput):
-        # The class the shader was written for: packs itself into the
-        # buffer the shader keeps for it, with the layout the buffer read
-        # out of the shader.
+        # The class the shader was written for, `strength: float` and
+        # `speed: float`: its format says so, and the buffer the shader
+        # keeps for it packs the values with that format.
+        PACKED: ClassVar[struct.Struct] = struct.Struct('<f f')
+
         def __init__(self, strength: float, speed: float) -> None:
             self.strength: float = strength
             self.speed: float = speed
 
-        def packed_size(self) -> None:
-            return None
+        def packed_size(self) -> int:
+            return self.PACKED.size
 
         def pack(self, into: ShaderBuffer) -> None:
-            into.layout.pack_into(into, 0, self.strength, self.speed)
+            into.pack(self.PACKED, self.strength, self.speed)
 
 
     class Picture(Widget):
@@ -160,30 +165,46 @@ class ShaderBuffer:
     '''The bytes of one block of a shader: what a :class:`ShaderInput`
     packs itself into.
 
-    It is memory of its own, of a size that is asked for and never changes
-    by itself: there is nothing to add to it with, so packing writes at
-    offsets and makes nothing. It has the buffer protocol, so
-    ``struct.pack_into`` and the ``pack_into`` of a ``struct.Struct`` write
-    into it, and ``bytes()``, ``memoryview()`` and ``struct.unpack`` read
-    it.
+    It keeps the :attr:`position` the next values go to, so nothing that
+    packs into it has an offset to know. :meth:`pack` hands the values to
+    the ``struct`` module in one call, at that position, and moves the
+    position on by the size of the format::
 
-    The buffer a shader hands to :meth:`ShaderInput.pack` knows the block
-    it is for, as the SPIR-V declares it: :attr:`members` with their
-    offsets, and :attr:`layout`, which has the alignment of the block in
-    it::
+        class Glow(ShaderInput):
+            # The shader's class: tint: float3, blend: float, steps: int,
+            # lit: bool. The format names each kind; a bool is 4 bytes.
+            PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f i I')
 
-        def pack(self, into: ShaderBuffer) -> None:
-            # struct Glow { vec3 tint; float blend; vec2 at; } needs no
-            # padding spelled out: the layout skips what lies between.
-            red, green, blue = self.tint
-            into.layout.pack_into(
-                into, 0, red, green, blue, self.blend, self.x, self.y)
+            def pack(self, into: ShaderBuffer) -> None:
+                into.pack(
+                    self.PACKED, *self.tint, self.blend, self.steps,
+                    self.lit)
+
+    What is packed next lands after it, so an input made of other things
+    hands the same buffer on: a class inside the class and each element of
+    a list pack themselves with ``value.pack(into)``, and a list of numbers
+    is :meth:`pack_floats`, :meth:`pack_ints` or :meth:`pack_uints`. Where
+    the shader's layout skips bytes (``std430``: a ``float3`` and a
+    ``float4`` start on a multiple of 16, a ``float2`` on one of 8, and a
+    class starts and ends as its widest field does), the format skips them
+    with ``x``, or :meth:`align` does.
+
+    Nothing is made for the bytes: the memory is the buffer's own, written
+    in place, one piece that stays where it is until more room is needed
+    than it has, and then the room is doubled. A buffer whose size
+    :meth:`ShaderInput.packed_size` gave is exactly that long, and packing
+    past its end is a ``ValueError``; otherwise it becomes as long as what
+    is packed into it.
+
+    It has the buffer protocol: ``bytes()``, ``memoryview()`` and
+    ``struct.unpack_from`` read it, and ``struct.pack_into`` writes at an
+    offset of the caller's own, without moving the position. It also says
+    what the SPIR-V declares for its block, to check a format against:
+    :attr:`members` with their offsets (:meth:`offset_of`),
+    :attr:`block_size` and :attr:`stride`.
 
     One made by hand, ``ShaderBuffer(size)``, is bytes and no more; a
     shader takes it as :attr:`VkShader.input` and binds it as it is.
-
-    Its memory is one piece, aligned for any number, that stays where it
-    is until the buffer needs more room than it has.
 
     :Parameters:
         `size`: int, defaults to 0
@@ -220,17 +241,6 @@ class ShaderBuffer:
     def members(self) -> tuple[Member, ...]:
         '''The members of the block. Empty for a buffer made by hand.'''
 
-    @property
-    def layout(self) -> struct.Struct:
-        '''The block as a ``struct.Struct``, made once: its members in
-        the order of the shader, each a number or the numbers of a vector
-        (a matrix column by column, an array element by element), with the
-        bytes between them and after them skipped. Its size is
-        :attr:`block_size`; the list a block may end with is not in it.
-
-        Raises ``ValueError`` for a buffer made by hand, and for a block
-        that is not made of numbers of 4 bytes.'''
-
     def offset_of(self, name: str) -> int:
         '''Where the member `name` starts (``'value.blend'``). Raises
         ``KeyError`` when the block has none of the name.'''
@@ -240,9 +250,8 @@ class ShaderBuffer:
         what is new is zeros. Within its :attr:`capacity` nothing is moved;
         beyond it the room is doubled.
 
-        For an input whose block ends with a list::
-
-            into.resize(into.block_size + len(self.items) * into.stride)
+        Packing makes the buffer longer by itself; this is for bytes
+        that are written at offsets with ``struct.pack_into``.
 
         Raises ``ValueError`` in a :meth:`ShaderInput.pack` whose
         :meth:`~ShaderInput.packed_size` gave the size, and
@@ -252,6 +261,58 @@ class ShaderBuffer:
         '''Make room for `capacity` bytes now, so that sizes up to it move
         nothing later.'''
 
+    @property
+    def position(self) -> int:
+        '''Where the next values are packed, in bytes from the start. A
+        shader sets it to 0 before every :meth:`ShaderInput.pack`. It can
+        be set, to pack over what was packed or to leave bytes out.'''
+
+    @position.setter
+    def position(self, position: int) -> None: ...
+
+    def pack(
+            self, format: struct.Struct | str,
+            *values: float | int | bytes) -> None:
+        '''Pack `values` with `format` at :attr:`position`, in one call of
+        the ``struct`` module, and move the position on by the size of the
+        format.
+
+        `format` is a ``struct.Struct`` made once (a class attribute), or
+        a format string, which the ``struct`` module keeps compiled. Its
+        codes are the kinds of the shader: ``f`` a float, ``i`` an int,
+        ``I`` a uint or a bool, ``3f`` a float3, ``x`` a byte the layout
+        skips; ``<`` first, so that nothing is skipped unasked.
+
+        The buffer is made longer when it ends before the values do.
+        Raises ``ValueError`` when its size is the one
+        :meth:`ShaderInput.packed_size` gave, and ``struct.error`` for
+        values that are not what the format says; the position then stays
+        where it was.'''
+
+    def pack_floats(self, values: Sequence[float]) -> None:
+        '''Pack a list of floats, as many as `values` has, 4 bytes each,
+        at :attr:`position`: what a shader takes as a list whose length
+        it does not fix. An ``array('f')`` is copied as it is.'''
+
+    def pack_ints(self, values: Sequence[int]) -> None:
+        '''Pack a list of ints, 4 bytes each with a sign. An ``array('i')``
+        is copied as it is.'''
+
+    def pack_uints(self, values: Sequence[int]) -> None:
+        '''Pack a list of uints, 4 bytes each without a sign. An
+        ``array('I')`` is copied as it is.'''
+
+    def pack_bytes(self, data: BytesLike, alignment: int = 1) -> None:
+        '''Pack bytes that are already as the shader reads them, on the
+        next multiple of `alignment`.'''
+
+    def align(self, boundary: int) -> None:
+        '''Move :attr:`position` up to the next multiple of `boundary`;
+        the bytes that are skipped are zeros. Between two things that
+        pack themselves, where the shader's layout has one start on a
+        boundary: 16 before and after a class with a ``float3`` or a
+        ``float4`` in it.'''
+
 
 @runtime_checkable
 class ShaderInput(Protocol):
@@ -259,25 +320,54 @@ class ShaderInput(Protocol):
     itself.
 
     A SPIR-V shader has no uniforms to set one by one. It has a block, and
-    the object given as :attr:`VkShader.input` writes the bytes of that
-    block, in the layout the shader declares (``std430`` for PySpirv's
-    ``ShaderInput`` block: a ``vec3`` is aligned like a ``vec4``, and so
-    on). The :class:`ShaderBuffer` it writes into has that layout::
+    the object given as :attr:`VkShader.input` packs the values of that
+    block into the :class:`ShaderBuffer` it is handed: its fields, in the
+    order the shader's class declares them, each as the kind it is
+    there::
 
-        class Mix(ShaderInput):
+        class Glow(ShaderInput):
+            # The shader's class: tint: float3, blend: float, steps: int,
+            # mask: uint, lit: bool.
+            PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f i I I')
+
             def __init__(
-                    self, tint: tuple[float, float, float, float],
-                    blend: float) -> None:
-                self.tint: tuple[float, float, float, float] = tint
+                    self, tint: tuple[float, float, float], blend: float,
+                    steps: int, mask: int, lit: bool) -> None:
+                self.tint: tuple[float, float, float] = tint
                 self.blend: float = blend
+                self.steps: int = steps
+                self.mask: int = mask
+                self.lit: bool = lit
 
+            def packed_size(self) -> int:
+                return self.PACKED.size
+
+            def pack(self, into: ShaderBuffer) -> None:
+                into.pack(
+                    self.PACKED, *self.tint, self.blend, self.steps,
+                    self.mask, self.lit)
+
+    The buffer keeps where the next values go, so an input made of other
+    things hands it on, and each packs where the one before it ended::
+
+        class Light:
+            # position: float3, power: float, colour: float4.
+            PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f 4f')
+
+            def pack(self, into: ShaderBuffer) -> None:
+                into.pack(
+                    self.PACKED, *self.position, self.power, *self.colour)
+
+
+        class Lights(ShaderInput):
+            # The shader takes `lights: list[Light]`: as many as there
+            # are, so the size is not known ahead.
             def packed_size(self) -> None:
                 return None
 
             def pack(self, into: ShaderBuffer) -> None:
-                red, green, blue, alpha = self.tint
-                into.layout.pack_into(
-                    into, 0, red, green, blue, alpha, self.blend)
+                for light in self.lights:
+                    light.pack(into)
 
     The shader keeps one buffer for the object and hands that same buffer
     to :meth:`pack` every time, so nothing is made for a value or for a
@@ -289,25 +379,23 @@ class ShaderInput(Protocol):
     '''
 
     def packed_size(self) -> int | None:
-        '''How many bytes :meth:`pack` writes, when the object knows: the
-        buffer :meth:`pack` is handed is then exactly that long and stays
-        so, and every value has its fixed place in it. Asked before each
-        :meth:`pack`; the buffer is given another size only when the number
-        is not the one of the last time.
+        '''How many bytes :meth:`pack` packs, when the object knows (the
+        ``size`` of its format): the buffer is then that long, or as long
+        as the shader declares the block when that is more, and stays
+        so: packing past its end is a ``ValueError``. Asked before each
+        :meth:`pack`.
 
-        None when the object leaves it to the buffer: the buffer then
-        comes as long as the block is declared, or as the last
-        :meth:`pack` left it, and :meth:`pack` may
-        :meth:`~ShaderBuffer.resize` it, for a block that ends with a
-        list.'''
+        None when the size is not known ahead, as with a list: the buffer
+        then starts as long as the shader declares the block, and becomes
+        as long as what is packed into it.'''
 
     def pack(self, into: ShaderBuffer) -> None:
-        '''Write the values into `into`, each at its offset: the
-        ``pack_into`` of :attr:`ShaderBuffer.layout`, of a
-        ``struct.Struct`` made once, or ``struct.pack_into``.
+        '''Pack the values into `into`, in the order the shader declares
+        them: :meth:`ShaderBuffer.pack` with the format of the class, and
+        ``value.pack(into)`` for a value that packs itself.
 
         `into` is the shader's buffer for this object, the same one at
-        every call, holding what the last call wrote.'''
+        every call, at its start.'''
 
 
 def spirv_assemble(text: str | bytes) -> bytes:

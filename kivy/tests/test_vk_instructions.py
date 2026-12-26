@@ -110,7 +110,7 @@ class Tint:
     # The input of tint.spvasm: struct Tint { vec4 color; float amount; }.
     # Not a subclass of ShaderInput: having its two functions is enough.
 
-    LAYOUT: ClassVar[struct.Struct] = struct.Struct('<4ff')
+    PACKED: ClassVar[struct.Struct] = struct.Struct('<4f f')
 
     def __init__(
             self, color: Rgba = (1., 1., 1., 1.), amount: float = 1.) -> None:
@@ -120,38 +120,38 @@ class Tint:
         self.lengths: list[int] = []
 
     def packed_size(self) -> int:
-        return self.LAYOUT.size
+        return self.PACKED.size
 
     def pack(self, into: ShaderBuffer) -> None:
         # What it was handed is kept, for the tests to look at.
         self.buffers.append(into)
         self.lengths.append(len(into))
-        red, green, blue, alpha = self.color
-        self.LAYOUT.pack_into(into, 0, red, green, blue, alpha, self.amount)
+        into.pack(self.PACKED, *self.color, self.amount)
 
 
 class Floats(ShaderInput):
-    # The input of args.spvasm: float data[], as many as it has.
+    # The input of args.spvasm: float data[], as many as it has, with a
+    # format that is made when they are set.
 
     def __init__(self, *values: float) -> None:
         self.values: tuple[float, ...] = ()
-        self.layout: struct.Struct = struct.Struct('<0f')
+        self.packed: struct.Struct = struct.Struct('<0f')
         self.set(*values)
 
     def set(self, *values: float) -> None:
         self.values = values
-        self.layout = struct.Struct('<{}f'.format(len(values)))
+        self.packed = struct.Struct('<{}f'.format(len(values)))
 
     def packed_size(self) -> int:
-        return self.layout.size
+        return self.packed.size
 
     def pack(self, into: ShaderBuffer) -> None:
-        self.layout.pack_into(into, 0, *self.values)
+        into.pack(self.packed, *self.values)
 
 
 class Stream(ShaderInput):
-    # The same list of floats from an object that leaves its size to the
-    # buffer: as many elements as it has, each as long as the shader says.
+    # The same list of floats from an object that cannot say its size
+    # ahead: the buffer becomes as long as what is packed.
 
     def __init__(self, *values: float) -> None:
         self.values: list[float] = list(values)
@@ -163,20 +163,29 @@ class Stream(ShaderInput):
 
     def pack(self, into: ShaderBuffer) -> None:
         self.buffers.append(into)
-        into.resize(into.block_size + len(self.values) * into.stride)
+        into.pack_floats(self.values)
         self.capacities.append(into.capacity)
-        for index, value in enumerate(self.values):
-            struct.pack_into(
-                '<f', into, into.block_size + index * into.stride, value)
 
 
-class Laid(ShaderInput):
-    # The input of tint.spvasm again, packed with the layout the buffer
-    # read out of the shader: no format of its own.
+class Mixed(ShaderInput):
+    # The input of mixed.spvasm. Its format names the kind of each value:
+    # a float3 and a float, an int, a uint, a bool (4 bytes), 4 bytes the
+    # shader skips, an int2, 8 bytes that end the structure. Then a list,
+    # as long as it is.
 
-    def __init__(self, color: Rgba, amount: float) -> None:
-        self.color: Rgba = color
-        self.amount: float = amount
+    HEAD: ClassVar[struct.Struct] = struct.Struct('<3f f i I I 4x 2i 8x')
+
+    def __init__(
+            self, tint: tuple[float, float, float], blend: float,
+            steps: int, mask: int, on: bool, shift: tuple[int, int],
+            levels: list[float]) -> None:
+        self.tint: tuple[float, float, float] = tint
+        self.blend: float = blend
+        self.steps: int = steps
+        self.mask: int = mask
+        self.on: bool = on
+        self.shift: tuple[int, int] = shift
+        self.levels: list[float] = levels
         self.buffer: ShaderBuffer | None = None
 
     def packed_size(self) -> None:
@@ -184,8 +193,42 @@ class Laid(ShaderInput):
 
     def pack(self, into: ShaderBuffer) -> None:
         self.buffer = into
-        red, green, blue, alpha = self.color
-        into.layout.pack_into(into, 0, red, green, blue, alpha, self.amount)
+        into.pack(
+            self.HEAD, *self.tint, self.blend, self.steps, self.mask,
+            self.on, *self.shift)
+        into.pack_floats(self.levels)
+
+
+class Light:
+    # One element of the input of lights.spvasm: struct Light { vec3
+    # position; float power; vec4 color; }. A value inside an input: it
+    # packs itself where the buffer is at.
+
+    PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f 4f')
+
+    def __init__(self, x: float, power: float, colour: Rgba) -> None:
+        self.x: float = x
+        self.power: float = power
+        self.colour: Rgba = colour
+
+    def pack(self, into: ShaderBuffer) -> None:
+        into.pack(self.PACKED, self.x, 0., 0., self.power, *self.colour)
+
+
+class Lights(ShaderInput):
+    # The input of lights.spvasm: Light value[], as many as it has.
+
+    def __init__(self, *lights: Light) -> None:
+        self.lights: list[Light] = list(lights)
+        self.buffer: ShaderBuffer | None = None
+
+    def packed_size(self) -> None:
+        return None
+
+    def pack(self, into: ShaderBuffer) -> None:
+        self.buffer = into
+        for light in self.lights:
+            light.pack(into)
 
 
 class Appends(ShaderInput):
@@ -869,6 +912,12 @@ def test_the_window_shows_a_widget_with_the_canvas(
         return (pixel(width // 4, height * 3 // 4),
                 pixel(width * 3 // 4, height // 4))
 
+    # What the tests before this one left on the window is set aside.
+    others = list(window.children)
+    colour = window.clearcolor
+    for other in others:
+        window.remove_widget(other)
+    window.clearcolor = (0, 0, 0, 1)
     widget = Picture()
     window.add_widget(widget)
     try:
@@ -884,6 +933,9 @@ def test_the_window_shows_a_widget_with_the_canvas(
         assert shown() == (RED, BLACK)
     finally:
         window.remove_widget(widget)
+        for other in reversed(others):
+            window.add_widget(other)
+        window.clearcolor = colour
 
 
 def test_a_group_of_instructions_is_drawn_with_the_context() -> None:
@@ -1026,6 +1078,16 @@ def test_the_input_of_a_shader_packs_itself() -> None:
     assert at(fbo, 8, 8) == BLUE
 
 
+class Overruns(ShaderInput):
+    # Nor this: say a size, then pack more.
+
+    def packed_size(self) -> int:
+        return 20
+
+    def pack(self, into: ShaderBuffer) -> None:
+        into.pack('<4f f f', 1., 1., 1., 1., 1., 1.)
+
+
 def test_the_input_packs_into_one_buffer_when_given_and_at_update() -> None:
     tint = Tint()
     fbo = make_fbo(64, 64)
@@ -1066,6 +1128,8 @@ def test_an_input_cannot_make_its_buffer_longer() -> None:
     # The size an input gave is the size of its buffer.
     with pytest.raises(ValueError, match='packed_size'):
         shader.input = Resizes()
+    with pytest.raises(ValueError, match='packed_size'):
+        shader.input = Overruns()
     assert shader.input is None
 
 
@@ -1104,62 +1168,140 @@ def test_a_buffer_is_bytes_of_a_size_that_is_asked_for() -> None:
 
     # It is no block's buffer: nothing to say about a block.
     assert (buffer.block_size, buffer.stride, buffer.members) == (0, 0, ())
-    with pytest.raises(ValueError):
-        buffer.layout
     with pytest.raises(KeyError):
         buffer.offset_of('value.amount')
 
 
-def test_the_buffer_of_an_input_knows_the_layout_of_its_block() -> None:
-    laid = Laid((1., 1., .5, 1.), 1.)
-    fbo = make_fbo(64, 64)
-    with fbo:
-        canvas = VkCanvas()
-    red_and_green(canvas)
-    shader = canvas.add_post_shader(spirv('tint'), input=laid)
-    # Packed with the buffer's own layout, and drawn as with a format
-    # spelled out.
-    assert near(at(fbo, 8, 8), (0, 0, 128, 255))
-
-    buffer = laid.buffer
+def test_the_buffer_of_an_input_says_where_its_block_puts_things() -> None:
+    tint = Tint((1., 1., .5, 1.), 1.)
+    shader = VkShader(spirv('tint'), input=tint)
+    buffer = tint.buffers[0]
     assert isinstance(buffer, ShaderBuffer)
     assert (len(buffer), buffer.block_size, buffer.stride) == (20, 20, 0)
     assert buffer.members == shader.input_block['members']
     assert buffer.offset_of('value.color') == 0
     assert buffer.offset_of('value.amount') == 16
-    assert buffer.layout.size == 20
-    assert buffer.layout.unpack(buffer) == (1., 1., .5, 1., 1.)
+    # What the object packed, read back with its own format.
+    assert Tint.PACKED.unpack(buffer) == (1., 1., .5, 1., 1.)
 
-    # A block that ends with a list: the layout is of what comes before
-    # it, and the stride is of one element.
+    # A block that ends with a list: the block is what comes before it,
+    # and the stride is of one element.
     stream = Stream(1., 0., 0.)
     VkShader(spirv('args'), input=stream)
     assert (stream.buffers[0].block_size, stream.buffers[0].stride) == (0, 4)
-    assert stream.buffers[0].layout.size == 0
 
 
-def test_a_layout_skips_what_lies_between_the_members() -> None:
-    # mat4, mat4, float: Kivy's values, as the mesh shader takes them.
-    shader = VkShader(spirv('mesh_vert'), spirv('mesh_frag'))
-    scene = [r for r in shader.resources if r['kind'] == 'uniform_block'][0]
+def test_an_input_of_several_kinds_packs_with_its_format() -> None:
+    # Floats, whole numbers with and without a sign, a switch and a list:
+    # the format of the class says what each is.
+    mixed = Mixed(
+        tint=(1., 0., 0.), blend=.5, steps=3, mask=0xff00, on=True,
+        shift=(0, 1), levels=[.25, 1.])
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    shader = canvas.add_post_shader(spirv('mixed'), input=mixed)
+    assert near(at(fbo, 8, 8), (128, 128, 255, 255))
 
-    class Scene(ShaderInput):
-        def __init__(self) -> None:
-            self.buffer: ShaderBuffer | None = None
+    # Where the format put each value is where the shader reads it, and
+    # the list starts where the structure ends.
+    buffer = mixed.buffer
+    assert buffer is not None
+    assert [buffer.offset_of(name) for name in (
+        'value.tint', 'value.blend', 'value.steps', 'value.mask',
+        'value.on', 'value.shift', 'levels')] == [0, 12, 16, 20, 24, 32, 48]
+    assert (buffer.block_size, buffer.stride) == (Mixed.HEAD.size, 4)
+    assert buffer.position == len(buffer) == 48 + 2 * 4
 
-        def packed_size(self) -> None:
-            return None
+    # The switch off, then a longer list: the same buffer, grown.
+    mixed.on = False
+    shader.update()
+    assert near(at(fbo, 8, 8), (128, 128, 0, 255))
+    mixed.on = True
+    mixed.levels.append(.5)
+    shader.update()
+    assert mixed.buffer is buffer and len(buffer) == 48 + 3 * 4
+    assert near(at(fbo, 8, 8), (128, 128, 128, 255))
+    # And a shorter one: it is as long as what was packed, no more.
+    del mixed.levels[1:]
+    shader.update()
+    assert len(buffer) == 48 + 4
+    assert near(at(fbo, 8, 8), (128, 128, 64, 255))
 
-        def pack(self, into: ShaderBuffer) -> None:
-            self.buffer = into
 
-    held = Scene()
-    shader.set_block(scene['index'], held)
-    assert held.buffer is not None
-    # Two matrices column by column, a float, and the 12 bytes that round
-    # the block up, which the layout skips.
-    assert held.buffer.layout.format == '<4f4f4f4f4f4f4f4f1f12x'
-    assert held.buffer.layout.size == scene['size'] == len(held.buffer)
+def test_an_input_made_of_things_that_pack_hands_its_buffer_on() -> None:
+    # A list of structures: each packs itself after the one before it,
+    # and none of them knows where that is.
+    lights = Lights(Light(.25, .5, (1., 0., 0., 1.)),
+                    Light(.75, 1., (0., 0., 1., 1.)))
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    shader = canvas.add_post_shader(spirv('lights'), input=lights)
+    assert near(at(fbo, 8, 8), (128, 0, 0, 255))
+    assert near(at(fbo, 56, 8), (0, 0, 255, 255))
+
+    buffer = lights.buffer
+    assert buffer is not None
+    assert (buffer.block_size, buffer.stride) == (0, Light.PACKED.size)
+    assert buffer.position == len(buffer) == 2 * 32
+
+    # One more light, on the left: the same buffer, one structure longer.
+    lights.lights.append(Light(.25, 1., (0., 1., 0., 1.)))
+    shader.update()
+    assert lights.buffer is buffer and len(buffer) == 3 * 32
+    assert near(at(fbo, 8, 8), (128, 255, 0, 255))
+    assert near(at(fbo, 56, 8), (0, 0, 255, 255))
+
+
+def test_a_buffer_packs_where_it_is_at_and_moves_on() -> None:
+    pair = struct.Struct('<f i')
+    buffer = ShaderBuffer()
+    assert (len(buffer), buffer.position) == (0, 0)
+    # One call of struct for all the values; the next ones land after.
+    buffer.pack(pair, 1.5, -2)
+    buffer.pack('<3f I', 1., 2., 3., 7)
+    assert buffer.position == len(buffer) == 24
+    assert struct.unpack('<f i 3f I', buffer) == (1.5, -2, 1., 2., 3., 7)
+
+    # Lists of numbers, as many as there are.
+    buffer.pack_floats([.5, .25])
+    buffer.pack_ints((-1, 2))
+    buffer.pack_uints(array('I', (3, 4)))
+    buffer.pack_floats(array('f', (8.,)))
+    assert buffer.position == len(buffer) == 24 + 7 * 4
+    assert struct.unpack_from('<2f 2i 2I f', buffer, 24) == (
+        .5, .25, -1, 2, 3, 4, 8.)
+
+    # Up to a boundary: what is skipped is zeros, and bytes as they are.
+    buffer.align(16)
+    assert buffer.position == len(buffer) == 64
+    assert bytes(buffer)[52:] == bytes(12)
+    buffer.pack_bytes(b'\x01\x02')
+    buffer.pack_bytes(b'\x03', alignment=4)
+    assert buffer.position == len(buffer) == 69
+    assert bytes(buffer)[64:] == b'\x01\x02\x00\x00\x03'
+
+    # Values that are not what the format says: nothing moves.
+    with pytest.raises(struct.error):
+        buffer.pack(pair, 1.)
+    assert buffer.position == len(buffer) == 69
+
+    # Back at the start it packs over what it holds, and stays as long.
+    buffer.position = 0
+    buffer.pack(pair, 4., 5)
+    assert (buffer.position, len(buffer)) == (8, 69)
+    assert struct.unpack_from('<f i', buffer) == (4., 5)
+    # An offset of the caller's own does not move it.
+    struct.pack_into('<f', buffer, 8, 9.)
+    assert buffer.position == 8
+    assert struct.unpack_from('<f', buffer, 8) == (9.,)
+    with pytest.raises(ValueError):
+        buffer.position = -1
+    with pytest.raises(ValueError):
+        buffer.align(0)
 
 
 def test_what_cannot_pack_is_not_an_input() -> None:
@@ -1211,7 +1353,7 @@ def test_an_input_of_a_size_that_changes_gets_a_buffer_of_the_new_size(
     assert at(fbo, 8, 8) == RED
 
 
-def test_an_input_that_cannot_say_its_size_sets_the_length_itself() -> None:
+def test_an_input_that_cannot_say_its_size_packs_what_it_has() -> None:
     stream = Stream(0., 1., 0.)
     fbo = make_fbo(64, 64)
     with fbo:
@@ -1224,8 +1366,8 @@ def test_an_input_that_cannot_say_its_size_sets_the_length_itself() -> None:
     stream.values[:] = (1., 0., 0., 1.)
     shader.update()
     assert at(fbo, 8, 8) == RED
-    # One buffer all along, as the object left it, moved only when it had
-    # no room for one more.
+    # One buffer all along, as long as what was packed, moved only when
+    # it had no room for one more.
     assert all(buffer is stream.buffers[0] for buffer in stream.buffers)
     assert len(stream.buffers) == 3
     assert len(stream.buffers[0]) == 16
