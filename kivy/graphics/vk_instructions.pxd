@@ -32,6 +32,7 @@ cdef class VkShader:
     cdef vkgl_binding *_bindings
     cdef int _capacity
     cdef list _keep
+    cdef object _users
 
     cdef int _reflect(self) except -1
     cdef int _find(self, name, tuple kinds) except -2
@@ -71,6 +72,8 @@ cdef class VkCanvas(Canvas):
     cdef bint _is_animated(self)
     cdef void _animate(self)
     cdef void _touch(self)
+    cdef bint _uses(self, VkShader shader)
+    cdef void _shader_changed(self, VkShader shader)
     cdef void _watch_clock(self)
 
 

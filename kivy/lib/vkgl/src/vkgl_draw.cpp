@@ -361,14 +361,15 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
         vkCmdBindVertexBuffers(cmd, entry.binding, 1, &entry.buffer, &entry.offset);
     }
     /* No flip: see vkgl_glsl.cpp. Into a target of the direct part, whose
-       rows run the other way, through a viewport turned over. */
+       rows run the other way, the vertex stage is the one turned over
+       (pipelineFor), and the viewport is where its rows are. */
     VkViewport vkViewport{};
     const float viewportY = (float)(viewport[1] - target.originY);
     const float viewportHeight = (float)std::max(1, (int)viewport[3]);
     vkViewport.x = (float)(viewport[0] - target.originX);
-    vkViewport.y = target.topDown ? (float)target.color->height - viewportY : viewportY;
+    vkViewport.y = target.topDown ? (float)target.color->height - viewportY - viewportHeight : viewportY;
     vkViewport.width = (float)std::max(1, (int)viewport[2]);
-    vkViewport.height = target.topDown ? -viewportHeight : viewportHeight;
+    vkViewport.height = viewportHeight;
     vkViewport.minDepth = 0;
     vkViewport.maxDepth = 1;
     vkCmdSetViewport(cmd, 0, 1, &vkViewport);
@@ -430,7 +431,8 @@ VkPipeline Context::pipelineFor(
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = program.vertexModule;
+    stages[0].module = target.topDown ? turnedVertexModule(program) : program.vertexModule;
+    if (stages[0].module == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;

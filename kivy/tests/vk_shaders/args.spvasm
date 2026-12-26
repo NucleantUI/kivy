@@ -1,0 +1,117 @@
+; A compute stage whose input is a list of floats.
+;
+; glslangValidator -V --target-env vulkan1.0, then spirv-dis, of:
+;
+;   #version 450
+;   layout(local_size_x = 8, local_size_y = 8) in;
+;   layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uOutput;
+;   layout(set = 0, binding = 3, std430) readonly buffer ShaderArgs {
+;       float data[];
+;   } uArgs;
+;   void main() {
+;       ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+;       ivec2 size = imageSize(uOutput);
+;       if (p.x >= size.x || p.y >= size.y) return;
+;       imageStore(uOutput, p, vec4(uArgs.data[0], uArgs.data[1], uArgs.data[2], 1.0));
+;   }
+;
+               OpCapability Shader
+               OpCapability ImageQuery
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID
+               OpExecutionMode %main LocalSize 8 8 1
+               OpName %main "main"
+               OpName %p "p"
+               OpName %size "size"
+               OpName %uOutput "uOutput"
+               OpName %ShaderArgs "ShaderArgs"
+               OpMemberName %ShaderArgs 0 "data"
+               OpName %uArgs "uArgs"
+               OpDecorate %gl_GlobalInvocationID BuiltIn GlobalInvocationId
+               OpDecorate %uOutput NonReadable
+               OpDecorate %uOutput Binding 0
+               OpDecorate %uOutput DescriptorSet 0
+               OpDecorate %_runtimearr_float ArrayStride 4
+               OpDecorate %ShaderArgs BufferBlock
+               OpMemberDecorate %ShaderArgs 0 NonWritable
+               OpMemberDecorate %ShaderArgs 0 Offset 0
+               OpDecorate %uArgs NonWritable
+               OpDecorate %uArgs Binding 3
+               OpDecorate %uArgs DescriptorSet 0
+               OpDecorate %gl_WorkGroupSize BuiltIn WorkgroupSize
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+%_ptr_Function_v2int = OpTypePointer Function %v2int
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%gl_GlobalInvocationID = OpVariable %_ptr_Input_v3uint Input
+     %v2uint = OpTypeVector %uint 2
+      %float = OpTypeFloat 32
+         %20 = OpTypeImage %float 2D 0 0 0 2 Rgba8
+%_ptr_UniformConstant_20 = OpTypePointer UniformConstant %20
+    %uOutput = OpVariable %_ptr_UniformConstant_20 UniformConstant
+       %bool = OpTypeBool
+     %uint_0 = OpConstant %uint 0
+%_ptr_Function_int = OpTypePointer Function %int
+     %uint_1 = OpConstant %uint 1
+%_runtimearr_float = OpTypeRuntimeArray %float
+ %ShaderArgs = OpTypeStruct %_runtimearr_float
+%_ptr_Uniform_ShaderArgs = OpTypePointer Uniform %ShaderArgs
+      %uArgs = OpVariable %_ptr_Uniform_ShaderArgs Uniform
+      %int_0 = OpConstant %int 0
+%_ptr_Uniform_float = OpTypePointer Uniform %float
+      %int_1 = OpConstant %int 1
+      %int_2 = OpConstant %int 2
+    %float_1 = OpConstant %float 1
+    %v4float = OpTypeVector %float 4
+     %uint_8 = OpConstant %uint 8
+%gl_WorkGroupSize = OpConstantComposite %v3uint %uint_8 %uint_8 %uint_1
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+          %p = OpVariable %_ptr_Function_v2int Function
+       %size = OpVariable %_ptr_Function_v2int Function
+         %15 = OpLoad %v3uint %gl_GlobalInvocationID
+         %16 = OpVectorShuffle %v2uint %15 %15 0 1
+         %17 = OpBitcast %v2int %16
+               OpStore %p %17
+         %23 = OpLoad %20 %uOutput
+         %24 = OpImageQuerySize %v2int %23
+               OpStore %size %24
+         %28 = OpAccessChain %_ptr_Function_int %p %uint_0
+         %29 = OpLoad %int %28
+         %30 = OpAccessChain %_ptr_Function_int %size %uint_0
+         %31 = OpLoad %int %30
+         %32 = OpSGreaterThanEqual %bool %29 %31
+         %33 = OpLogicalNot %bool %32
+               OpSelectionMerge %35 None
+               OpBranchConditional %33 %34 %35
+         %34 = OpLabel
+         %37 = OpAccessChain %_ptr_Function_int %p %uint_1
+         %38 = OpLoad %int %37
+         %39 = OpAccessChain %_ptr_Function_int %size %uint_1
+         %40 = OpLoad %int %39
+         %41 = OpSGreaterThanEqual %bool %38 %40
+               OpBranch %35
+         %35 = OpLabel
+         %42 = OpPhi %bool %32 %5 %41 %34
+               OpSelectionMerge %44 None
+               OpBranchConditional %42 %43 %44
+         %43 = OpLabel
+               OpReturn
+         %44 = OpLabel
+         %46 = OpLoad %20 %uOutput
+         %47 = OpLoad %v2int %p
+         %54 = OpAccessChain %_ptr_Uniform_float %uArgs %int_0 %int_0
+         %55 = OpLoad %float %54
+         %57 = OpAccessChain %_ptr_Uniform_float %uArgs %int_0 %int_1
+         %58 = OpLoad %float %57
+         %60 = OpAccessChain %_ptr_Uniform_float %uArgs %int_0 %int_2
+         %61 = OpLoad %float %60
+         %64 = OpCompositeConstruct %v4float %55 %58 %61 %float_1
+               OpImageWrite %46 %47 %64
+               OpReturn
+               OpFunctionEnd

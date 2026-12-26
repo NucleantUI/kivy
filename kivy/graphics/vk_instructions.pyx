@@ -10,11 +10,13 @@ import struct
 from array import array
 from os import PathLike, fspath
 from typing import Protocol, runtime_checkable
-from weakref import ref
+from weakref import WeakSet, ref
 
 from kivy.base import EventLoop
 from kivy.clock import Clock
 from kivy.resources import resource_find
+
+from kivy.graphics import scissor_instructions as _scissor
 
 from kivy.graphics.instructions cimport (
     Instruction, InstructionGroup, Canvas, RenderContext, getActiveContext)
@@ -213,6 +215,7 @@ cdef class VkShader:
         self._blocks = {}
         self._textures = {}
         self._keep = []
+        self._users = WeakSet()
         self._reflect()
         if input_block is not None:
             self._input_index = self._find(input_block, _BLOCK_KINDS)
@@ -362,6 +365,7 @@ cdef class VkShader:
                 'VkShader: the shader has no block for an input (or more '
                 'than one: name it with input_block)')
         self._input = value
+        self.update()
 
     @property
     def input_block(self):
@@ -373,6 +377,7 @@ cdef class VkShader:
     def input_block(self, name):
         self._input_index = -1 if name is None else \
             self._find(name, _BLOCK_KINDS)
+        self.update()
 
     @property
     def animated(self):
@@ -381,6 +386,7 @@ cdef class VkShader:
     @animated.setter
     def animated(self, value):
         self._animated = bool(value)
+        self.update()
 
     @property
     def textures(self):
@@ -394,6 +400,7 @@ cdef class VkShader:
             self._textures.pop(index, None)
         else:
             self._textures[index] = texture
+        self.update()
 
     def set_block(self, name, data):
         cdef int index = self._find(name, _BLOCK_KINDS)
@@ -401,6 +408,12 @@ cdef class VkShader:
             self._blocks.pop(index, None)
         else:
             self._blocks[index] = data
+        self.update()
+
+    def update(self):
+        cdef VkCanvas canvas
+        for canvas in tuple(self._users):
+            canvas._shader_changed(self)
 
     cdef bytes _block_bytes(self, int index, dict resource, dict host):
         cdef int count, offset, column
@@ -533,8 +546,10 @@ cdef list _projection_for(Matrix projection, int *viewport, int *px):
     # down, depth 0...1.
     cdef double scale_x = <double>viewport[2] / px[2]
     cdef double scale_y = <double>viewport[3] / px[3]
-    cdef double move_x = (2. * (viewport[0] - px[0]) + viewport[2]) / px[2] - 1.
-    cdef double move_y = (2. * (viewport[1] - px[1]) + viewport[3]) / px[3] - 1.
+    cdef double move_x = \
+        (2. * (viewport[0] - px[0]) + viewport[2]) / px[2] - 1.
+    cdef double move_y = \
+        (2. * (viewport[1] - px[1]) + viewport[3]) / px[3] - 1.
     cdef list out = [0.] * 16
     cdef int column
     cdef double x, y, z, w
@@ -588,36 +603,7 @@ cdef dict _host_values(VkShader shader, int *px):
 cdef int _blit(VkImage image, int *px) except -1:
     # The image as it is over the rectangle `px` of what is current. It
     # holds premultiplied colour, and is laid over what is there.
-    cdef vkgl_program *program = _api.blit_program()
-    cdef vkgl_binding bindings[2]
-    cdef vkgl_draw_call call
-    cdef float tint[4]
-    cdef int index
-    if program == NULL:
-        raise RuntimeError('VkCanvas: ' + _error())
-    memset(bindings, 0, sizeof(bindings))
-    for index in range(4):
-        tint[index] = 1.
-    # Its resources: the sampler "image", then the push constant "tint".
-    bindings[0].resource = 0
-    bindings[0].target = image._target
-    bindings[1].resource = 1
-    bindings[1].data = tint
-    bindings[1].size = sizeof(tint)
-    memset(&call, 0, sizeof(call))
-    call.program = program
-    call.bindings = bindings
-    call.binding_count = 2
-    call.count = 3
-    call.instances = 1
-    call.topology = 3
-    call.area = VKGL_AREA_RECT
-    for index in range(4):
-        call.rect[index] = px[index]
-    call.blend = 1
-    for index in range(6):
-        call.blend_factors[index] = _BLENDS['premultiplied'][index]
-    if not _api.draw(&call):
+    if not _api.blit(image._target, px, NULL):
         raise RuntimeError('VkCanvas: ' + _error())
     return 0
 
@@ -692,6 +678,7 @@ cdef class VkCanvas(Canvas):
         if not isinstance(shader, VkShader):
             shader = VkShader(shader)
         self._post.append((shader, int(vertices), int(instances)))
+        (<VkShader>shader)._users.add(self)
         self._touch()
         return shader
 
@@ -700,12 +687,23 @@ cdef class VkCanvas(Canvas):
         if len(kept) == len(self._post):
             raise ValueError('VkCanvas: not a post shader of this canvas')
         self._post = kept
+        if not self._uses(shader):
+            (<VkShader>shader)._users.discard(self)
         self._touch()
 
     def clear_post_shaders(self):
-        if self._post:
-            self._post = []
-            self._touch()
+        for shader in dict.fromkeys(self.post_shaders):
+            self.remove_post_shader(shader)
+
+    cdef bint _uses(self, VkShader shader):
+        for entry in self._post:
+            if entry[0] is shader:
+                return True
+        return False
+
+    cdef void _shader_changed(self, VkShader shader):
+        # What a shader of this canvas is given has changed.
+        self._touch()
 
     cdef void _touch(self):
         # The image is to be made again from the content it has, and what
@@ -853,12 +851,22 @@ cdef class VkCanvas(Canvas):
         # stencil levels starts again in it, and goes on after it.
         stencil = get_stencil_state()
         reset_stencil_state()
+        # The same for Kivy's scissors: the ones around the canvas clip
+        # where its image is shown, not what is drawn into it.
+        scissors = _scissor.scissor_stack
+        cdef list outer = []
+        while not scissors.empty:
+            outer.append(scissors.pop())
         _canvas_stack.append(self)
         try:
             self.draw_content()
         finally:
             _canvas_stack.pop()
             _api.target_end(self._content._target)
+            while not scissors.empty:
+                scissors.pop()
+            while outer:
+                scissors.push(outer.pop())
             restore_stencil_state(stencil)
         return 0
 
@@ -963,8 +971,21 @@ cdef class VkRenderContext(VkCanvas):
             raise ValueError(
                 'VkRenderContext: a compute shader draws nothing; it is a '
                 'post shader of a canvas')
+        cdef VkShader old = self._shader
         self._shader = value
+        if old is not None and not self._uses(old):
+            old._users.discard(self)
+        if value is not None:
+            value._users.add(self)
         self.flag_update()
+
+    cdef bint _uses(self, VkShader shader):
+        return shader is self._shader or VkCanvas._uses(self, shader)
+
+    cdef void _shader_changed(self, VkShader shader):
+        if shader is self._shader:
+            self.flag_update()
+        VkCanvas._shader_changed(self, shader)
 
     @property
     def blend(self):

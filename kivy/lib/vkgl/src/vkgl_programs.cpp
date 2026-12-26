@@ -249,7 +249,8 @@ void Context::linkProgram(GLuint name) {
 
     const GLSLInterface interface = GLSLInterface::program({vertex, fragment}, locations);
     std::vector<uint32_t> vertexSPIRV, fragmentSPIRV;
-    if (!compileSPIRV(glslTranslate(interface, *vertex, GLSLStage::Vertex), GLSLStage::Vertex, vertexSPIRV)) {
+    const std::string vertexSource = glslTranslate(interface, *vertex, GLSLStage::Vertex);
+    if (!compileSPIRV(vertexSource, GLSLStage::Vertex, vertexSPIRV)) {
         program.infoLog = shaderError.empty() ? "vertex shader failed to link" : shaderError;
         return;
     }
@@ -259,6 +260,7 @@ void Context::linkProgram(GLuint name) {
     }
 
     destroyPipelineObjects(program);
+    program.vertexSource = vertexSource;
     program.vertexModule = makeModule(device.device, vertexSPIRV);
     program.fragmentModule = makeModule(device.device, fragmentSPIRV);
     if (program.vertexModule == VK_NULL_HANDLE || program.fragmentModule == VK_NULL_HANDLE) {
@@ -337,6 +339,24 @@ bool Context::makeLayouts(Program &program) {
     return true;
 }
 
+/* The vertex stage with clip space's y the other way: what draws the program
+   into a picture whose first row is its top one (a target of
+   vkgl_direct.cpp), where everything else here has it at the bottom. Made
+   when the program is first drawn into one. */
+VkShaderModule Context::turnedVertexModule(Program &program) {
+    if (program.vertexModuleTurned != VK_NULL_HANDLE) return program.vertexModuleTurned;
+    /* The text ends with the main() glslTranslate() writes: its last line
+       becomes the turn. */
+    std::string source = program.vertexSource;
+    const size_t end = source.rfind('}');
+    if (end == std::string::npos) return VK_NULL_HANDLE;
+    source.insert(end, "    gl_Position.y = -gl_Position.y;\n");
+    std::vector<uint32_t> spirv;
+    if (!compileSPIRV(source, GLSLStage::Vertex, spirv)) return VK_NULL_HANDLE;
+    program.vertexModuleTurned = makeModule(device.device, spirv);
+    return program.vertexModuleTurned;
+}
+
 /* The program's modules, layouts and pipelines, once no recorded work can
    still use them. */
 void Context::destroyPipelineObjects(Program &program) {
@@ -345,19 +365,22 @@ void Context::destroyPipelineObjects(Program &program) {
     for (const auto &entry : program.pipelines) pipelines.push_back(entry.second);
     program.pipelines.clear();
     const VkShaderModule vertex = program.vertexModule, fragment = program.fragmentModule;
+    const VkShaderModule turned = program.vertexModuleTurned;
+    program.vertexModuleTurned = VK_NULL_HANDLE;
     const VkDescriptorSetLayout setLayout = program.setLayout;
     const VkPipelineLayout pipelineLayout = program.pipelineLayout;
     program.vertexModule = VK_NULL_HANDLE;
     program.fragmentModule = VK_NULL_HANDLE;
     program.setLayout = VK_NULL_HANDLE;
     program.pipelineLayout = VK_NULL_HANDLE;
-    if (pipelines.empty() && vertex == VK_NULL_HANDLE && fragment == VK_NULL_HANDLE &&
+    if (pipelines.empty() && vertex == VK_NULL_HANDLE && fragment == VK_NULL_HANDLE && turned == VK_NULL_HANDLE &&
         setLayout == VK_NULL_HANDLE && pipelineLayout == VK_NULL_HANDLE) {
         return;
     }
-    frame.retire([owner, pipelines, vertex, fragment, setLayout, pipelineLayout] {
+    frame.retire([owner, pipelines, vertex, fragment, turned, setLayout, pipelineLayout] {
         for (VkPipeline pipeline : pipelines) vkDestroyPipeline(owner, pipeline, nullptr);
         if (vertex != VK_NULL_HANDLE) vkDestroyShaderModule(owner, vertex, nullptr);
+        if (turned != VK_NULL_HANDLE) vkDestroyShaderModule(owner, turned, nullptr);
         if (fragment != VK_NULL_HANDLE) vkDestroyShaderModule(owner, fragment, nullptr);
         if (setLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(owner, setLayout, nullptr);
         if (pipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(owner, pipelineLayout, nullptr);

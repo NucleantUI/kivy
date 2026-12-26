@@ -388,6 +388,10 @@ struct Program {
 
     VkShaderModule vertexModule = VK_NULL_HANDLE;
     VkShaderModule fragmentModule = VK_NULL_HANDLE;
+    /* The vertex stage with clip space turned over, and the text it is
+       compiled from when first needed (Context::turnedVertexModule). */
+    VkShaderModule vertexModuleTurned = VK_NULL_HANDLE;
+    std::string vertexSource;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     /* Its pipelines, by the state they were made for (vkgl_draw.cpp). */
@@ -669,6 +673,7 @@ struct Context {
     void shaderSource(GLuint name, GLsizei count, const GLchar *const *strings, const GLint *lengths);
     void compileShader(GLuint name);
     bool compileSPIRV(const std::string &glsl, GLSLStage stage, std::vector<uint32_t> &out);
+    VkShaderModule turnedVertexModule(Program &program);
     void deleteShader(GLuint name);
     bool getShader(GLuint name, GLenum pname, GLint *out);
     GLuint createProgram();

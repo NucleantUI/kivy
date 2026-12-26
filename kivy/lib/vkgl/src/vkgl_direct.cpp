@@ -71,6 +71,8 @@ struct vkgl_target {
     GLuint boundFramebuffer = 0;
     GLenum savedSourceAlpha = GL_ONE;
     GLenum savedDestinationAlpha = GL_ONE;
+    bool savedScissorTest = false;
+    GLint savedScissorBox[4] = {0, 0, 0, 0};
 };
 
 namespace {
@@ -204,6 +206,7 @@ const char kBlitFragment[] = R"(
                OpName %image "image"
                OpName %Tint "Tint"
                OpMemberName %Tint 0 "tint"
+               OpMemberName %Tint 1 "place"
                OpName %constants "constants"
                OpDecorate %uv Location 0
                OpDecorate %result Location 0
@@ -211,6 +214,7 @@ const char kBlitFragment[] = R"(
                OpDecorate %image Binding 0
                OpDecorate %Tint Block
                OpMemberDecorate %Tint 0 Offset 0
+               OpMemberDecorate %Tint 1 Offset 16
        %void = OpTypeVoid
    %function = OpTypeFunction %void
       %float = OpTypeFloat 32
@@ -221,7 +225,7 @@ const char kBlitFragment[] = R"(
     %sampled = OpTypeSampledImage %image2d
  %in_sampled = OpTypePointer UniformConstant %sampled
       %image = OpVariable %in_sampled UniformConstant
-       %Tint = OpTypeStruct %v4float
+       %Tint = OpTypeStruct %v4float %v4float
     %in_tint = OpTypePointer PushConstant %Tint
   %constants = OpVariable %in_tint PushConstant
  %in_v2float = OpTypePointer Input %v2float
@@ -229,12 +233,19 @@ const char kBlitFragment[] = R"(
 %out_v4float = OpTypePointer Output %v4float
      %result = OpVariable %out_v4float Output
       %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
  %pc_v4float = OpTypePointer PushConstant %v4float
        %main = OpFunction %void None %function
       %entry = OpLabel
      %loaded = OpLoad %sampled %image
       %where = OpLoad %v2float %uv
-      %texel = OpImageSampleImplicitLod %v4float %loaded %where
+   %place_at = OpAccessChain %pc_v4float %constants %int_1
+      %place = OpLoad %v4float %place_at
+      %scale = OpVectorShuffle %v2float %place %place 0 1
+      %shift = OpVectorShuffle %v2float %place %place 2 3
+     %scaled = OpFMul %v2float %where %scale
+     %placed = OpFAdd %v2float %scaled %shift
+      %texel = OpImageSampleImplicitLod %v4float %loaded %placed
     %tint_at = OpAccessChain %pc_v4float %constants %int_0
        %tint = OpLoad %v4float %tint_at
       %mixed = OpFMul %v4float %texel %tint
@@ -764,9 +775,14 @@ void bindValues(
 /* MARK: - The draw */
 
 /* The viewport and the scissor of a draw into `target`; false when nothing
-   of the area is in it. */
+   of the area is in it. `turned` is for a picture stored GL's way, last row
+   on top: the viewport is turned over, so that clip space's top is the top
+   of the picture there too. (MoltenVK draws nothing through such a viewport
+   that reaches above the image, so what must not depend on where it is
+   turns its rows over itself: blit().) */
 bool resolveArea(
-    Context &ctx, const RenderTarget &target, int area, const int *rect, VkViewport *viewport, VkRect2D *scissor) {
+    Context &ctx, const RenderTarget &target, int area, const int *rect, bool turned, VkViewport *viewport,
+    VkRect2D *scissor) {
     const int targetWidth = target.color->width, targetHeight = target.color->height;
     /* In GL's rows, which count from the bottom of the picture. */
     int x = 0, y = 0, width = targetWidth, height = targetHeight;
@@ -786,13 +802,12 @@ bool resolveArea(
     }
     if (width <= 0 || height <= 0) return false;
     /* The rows of the image the area takes, and clip space's top (y = -1)
-       at the top of the picture: at the area's last row when the image is
-       stored GL's way. */
+       at the first of them, or at the last when turned over. */
     const int top = target.topDown ? targetHeight - (y + height) : y;
     viewport->x = (float)x;
     viewport->width = (float)width;
-    viewport->y = target.topDown ? (float)top : (float)(y + height);
-    viewport->height = target.topDown ? (float)height : -(float)height;
+    viewport->y = turned ? (float)(top + height) : (float)top;
+    viewport->height = turned ? -(float)height : (float)height;
     viewport->minDepth = 0;
     viewport->maxDepth = 1;
     x0 = std::max(x0, x);
@@ -807,11 +822,10 @@ bool resolveArea(
 
 VkPipeline drawPipeline(
     Context &ctx, vkgl_program &program, const RenderTarget &target, const vkgl_draw_call &call,
-    const std::vector<VkVertexInputAttributeDescription> &attributes, bool useStencil) {
+    const std::vector<VkVertexInputAttributeDescription> &attributes, bool useStencil, bool turned) {
     const bool useDepth = call.depth_test && target.depthStencil != nullptr;
-    /* A picture stored GL's way is drawn through a viewport turned over,
-       which turns every triangle over with it. */
-    const bool clockwise = (call.front_face == VK_FRONT_FACE_CLOCKWISE) == target.topDown;
+    /* A viewport turned over turns every triangle over with it. */
+    const bool clockwise = (call.front_face == VK_FRONT_FACE_CLOCKWISE) != turned;
 
     std::vector<uint64_t> numbers = {
         (uint64_t)target.renderPass,
@@ -953,7 +967,9 @@ VkPipeline drawPipeline(
     return pipeline;
 }
 
-int draw(const vkgl_draw_call *call) {
+/* `asStored`: the program places the rows of the picture itself, whichever
+   way the target is stored. */
+int drawInto(const vkgl_draw_call *call, bool asStored) {
     Context *context = g_context;
     if (!context) return fail("Vulkan is not initialized");
     Context &ctx = *context;
@@ -966,9 +982,10 @@ int draw(const vkgl_draw_call *call) {
     }
     RenderTarget target;
     if (!ctx.currentTarget(&target)) return fail("draw: there is nothing to draw into");
+    const bool turned = !target.topDown && !asStored;
     VkViewport viewport;
     VkRect2D scissor;
-    if (!resolveArea(ctx, target, call->area, call->rect, &viewport, &scissor)) return 1;
+    if (!resolveArea(ctx, target, call->area, call->rect, turned, &viewport, &scissor)) return 1;
 
     std::vector<BoundImage> images;
     if (!gatherImages(ctx, program, call->bindings, call->binding_count, images)) return 0;
@@ -1051,7 +1068,7 @@ int draw(const vkgl_draw_call *call) {
     if (!writeSets(ctx, program, call->bindings, call->binding_count, images, sets)) return 0;
 
     const bool useStencil = call->area != VKGL_AREA_TARGET && ctx.stencilTest && target.depthStencil != nullptr;
-    const VkPipeline pipeline = drawPipeline(ctx, program, target, *call, attributes, useStencil);
+    const VkPipeline pipeline = drawPipeline(ctx, program, target, *call, attributes, useStencil, turned);
     if (pipeline == VK_NULL_HANDLE) return fail("draw: the pipeline could not be made");
 
     ctx.frame.beginPass(target);
@@ -1077,6 +1094,8 @@ int draw(const vkgl_draw_call *call) {
     }
     return 1;
 }
+
+int draw(const vkgl_draw_call *call) { return drawInto(call, false); }
 
 /* MARK: - The dispatch */
 
@@ -1223,6 +1242,11 @@ int targetBegin(vkgl_target *target, int x, int y) {
     target->savedDestinationAlpha = ctx->blendDestinationAlpha;
     ctx->blendSourceAlpha = GL_ONE;
     ctx->blendDestinationAlpha = GL_ONE_MINUS_SRC_ALPHA;
+    /* What clips the place the target is shown at does not clip the picture
+       itself: it starts with no scissor. */
+    target->savedScissorTest = ctx->scissorTest;
+    for (int i = 0; i < 4; i++) target->savedScissorBox[i] = ctx->scissorBox[i];
+    ctx->scissorTest = false;
     ctx->targetStack.push_back(target);
     return 1;
 }
@@ -1235,6 +1259,8 @@ void targetEnd(vkgl_target *target) {
     ctx->targetStack.erase(begun);
     ctx->blendSourceAlpha = target->savedSourceAlpha;
     ctx->blendDestinationAlpha = target->savedDestinationAlpha;
+    ctx->scissorTest = target->savedScissorTest;
+    for (int i = 0; i < 4; i++) ctx->scissorBox[i] = target->savedScissorBox[i];
 }
 
 int targetRead(vkgl_target *target, void *pixels) {
@@ -1299,6 +1325,46 @@ vkgl_program *blitProgram() {
     return ctx->blitProgram;
 }
 
+int blit(vkgl_target *image, const int rect[4], const float tint[4]) {
+    Context *ctx = g_context;
+    if (!ctx || !contains(ctx->directTargets, image)) return fail("blit: not a target");
+    if (!rect) return fail("blit: nowhere to lay the target");
+    vkgl_program *program = blitProgram();
+    if (!program) return 0;
+    RenderTarget target;
+    if (!ctx->currentTarget(&target)) return fail("blit: there is nothing to draw into");
+    /* The tint, then where the picture is read: as it is into a picture
+       stored the same way, its rows turned over into one stored GL's way. */
+    float constants[8] = {1, 1, 1, 1, 1, 1, 0, 0};
+    for (int index = 0; tint && index < 4; index++) constants[index] = tint[index];
+    if (!target.topDown) {
+        constants[5] = -1;
+        constants[7] = 1;
+    }
+    /* Its resources: the sampler "image", then the push constants. */
+    vkgl_binding bindings[2]{};
+    bindings[0].resource = 0;
+    bindings[0].target = image;
+    bindings[1].resource = 1;
+    bindings[1].data = constants;
+    bindings[1].size = sizeof(constants);
+    vkgl_draw_call call{};
+    call.program = program;
+    call.bindings = bindings;
+    call.binding_count = 2;
+    call.count = 3;
+    call.instances = 1;
+    call.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    call.area = VKGL_AREA_RECT;
+    for (int index = 0; index < 4; index++) call.rect[index] = rect[index];
+    /* Premultiplied colour over what is there. */
+    call.blend = 1;
+    call.blend_factors[0] = call.blend_factors[3] = VK_BLEND_FACTOR_ONE;
+    call.blend_factors[1] = call.blend_factors[4] = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    call.blend_factors[2] = call.blend_factors[5] = VK_BLEND_OP_ADD;
+    return drawInto(&call, true);
+}
+
 int assemble(const char *text, size_t length, uint32_t **words, size_t *wordCount) {
     Context *ctx = g_context;
     if (!ctx) return fail("Vulkan is not initialized");
@@ -1338,7 +1404,7 @@ const vkgl_direct_api kApi = {
     targetRead,
     currentRect,
     currentViewport,
-    blitProgram,
+    blit,
     assemble,
     releaseWords,
 };

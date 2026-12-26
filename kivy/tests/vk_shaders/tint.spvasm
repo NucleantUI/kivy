@@ -1,0 +1,167 @@
+; A compute stage over a picture, with a structure as its input.
+;
+; glslangValidator -V --target-env vulkan1.0, then spirv-dis, of:
+;
+;   #version 450
+;   layout(local_size_x = 8, local_size_y = 8) in;
+;   struct Tint {
+;       vec4 color;
+;       float amount;
+;   };
+;   layout(set = 0, binding = 0, rgba8) uniform writeonly image2D uOutput;
+;   layout(set = 0, binding = 1) uniform Uniforms {
+;       vec4 timeInfo;
+;       vec4 res;
+;       vec4 mouseInfo;
+;   } u;
+;   layout(set = 0, binding = 2) uniform sampler2D uContent;
+;   layout(set = 0, binding = 3, std430) readonly buffer ShaderInput {
+;       Tint value;
+;   } uInput;
+;   void main() {
+;       ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+;       if (p.x >= int(u.res.x) || p.y >= int(u.res.y)) return;
+;       vec4 c = textureLod(uContent, (vec2(p) + 0.5) / u.res.xy, 0.0);
+;       imageStore(uOutput, p, mix(c, c.bgra * uInput.value.color, uInput.value.amount));
+;   }
+;
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID
+               OpExecutionMode %main LocalSize 8 8 1
+               OpName %main "main"
+               OpName %p "p"
+               OpName %Uniforms "Uniforms"
+               OpMemberName %Uniforms 0 "timeInfo"
+               OpMemberName %Uniforms 1 "res"
+               OpMemberName %Uniforms 2 "mouseInfo"
+               OpName %u "u"
+               OpName %c "c"
+               OpName %uContent "uContent"
+               OpName %uOutput "uOutput"
+               OpName %Tint "Tint"
+               OpMemberName %Tint 0 "color"
+               OpMemberName %Tint 1 "amount"
+               OpName %ShaderInput "ShaderInput"
+               OpMemberName %ShaderInput 0 "value"
+               OpName %uInput "uInput"
+               OpDecorate %gl_GlobalInvocationID BuiltIn GlobalInvocationId
+               OpDecorate %Uniforms Block
+               OpMemberDecorate %Uniforms 0 Offset 0
+               OpMemberDecorate %Uniforms 1 Offset 16
+               OpMemberDecorate %Uniforms 2 Offset 32
+               OpDecorate %u Binding 1
+               OpDecorate %u DescriptorSet 0
+               OpDecorate %uContent Binding 2
+               OpDecorate %uContent DescriptorSet 0
+               OpDecorate %uOutput NonReadable
+               OpDecorate %uOutput Binding 0
+               OpDecorate %uOutput DescriptorSet 0
+               OpMemberDecorate %Tint 0 Offset 0
+               OpMemberDecorate %Tint 1 Offset 16
+               OpDecorate %ShaderInput BufferBlock
+               OpMemberDecorate %ShaderInput 0 NonWritable
+               OpMemberDecorate %ShaderInput 0 Offset 0
+               OpDecorate %uInput NonWritable
+               OpDecorate %uInput Binding 3
+               OpDecorate %uInput DescriptorSet 0
+               OpDecorate %gl_WorkGroupSize BuiltIn WorkgroupSize
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+%_ptr_Function_v2int = OpTypePointer Function %v2int
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%gl_GlobalInvocationID = OpVariable %_ptr_Input_v3uint Input
+     %v2uint = OpTypeVector %uint 2
+       %bool = OpTypeBool
+     %uint_0 = OpConstant %uint 0
+%_ptr_Function_int = OpTypePointer Function %int
+      %float = OpTypeFloat 32
+    %v4float = OpTypeVector %float 4
+   %Uniforms = OpTypeStruct %v4float %v4float %v4float
+%_ptr_Uniform_Uniforms = OpTypePointer Uniform %Uniforms
+          %u = OpVariable %_ptr_Uniform_Uniforms Uniform
+      %int_1 = OpConstant %int 1
+%_ptr_Uniform_float = OpTypePointer Uniform %float
+     %uint_1 = OpConstant %uint 1
+%_ptr_Function_v4float = OpTypePointer Function %v4float
+         %50 = OpTypeImage %float 2D 0 0 0 1 Unknown
+         %51 = OpTypeSampledImage %50
+%_ptr_UniformConstant_51 = OpTypePointer UniformConstant %51
+   %uContent = OpVariable %_ptr_UniformConstant_51 UniformConstant
+    %v2float = OpTypeVector %float 2
+  %float_0_5 = OpConstant %float 0.5
+%_ptr_Uniform_v4float = OpTypePointer Uniform %v4float
+    %float_0 = OpConstant %float 0
+         %68 = OpTypeImage %float 2D 0 0 0 2 Rgba8
+%_ptr_UniformConstant_68 = OpTypePointer UniformConstant %68
+    %uOutput = OpVariable %_ptr_UniformConstant_68 UniformConstant
+       %Tint = OpTypeStruct %v4float %float
+%ShaderInput = OpTypeStruct %Tint
+%_ptr_Uniform_ShaderInput = OpTypePointer Uniform %ShaderInput
+     %uInput = OpVariable %_ptr_Uniform_ShaderInput Uniform
+      %int_0 = OpConstant %int 0
+     %uint_8 = OpConstant %uint 8
+%gl_WorkGroupSize = OpConstantComposite %v3uint %uint_8 %uint_8 %uint_1
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+          %p = OpVariable %_ptr_Function_v2int Function
+          %c = OpVariable %_ptr_Function_v4float Function
+         %15 = OpLoad %v3uint %gl_GlobalInvocationID
+         %16 = OpVectorShuffle %v2uint %15 %15 0 1
+         %17 = OpBitcast %v2int %16
+               OpStore %p %17
+         %21 = OpAccessChain %_ptr_Function_int %p %uint_0
+         %22 = OpLoad %int %21
+         %30 = OpAccessChain %_ptr_Uniform_float %u %int_1 %uint_0
+         %31 = OpLoad %float %30
+         %32 = OpConvertFToS %int %31
+         %33 = OpSGreaterThanEqual %bool %22 %32
+         %34 = OpLogicalNot %bool %33
+               OpSelectionMerge %36 None
+               OpBranchConditional %34 %35 %36
+         %35 = OpLabel
+         %38 = OpAccessChain %_ptr_Function_int %p %uint_1
+         %39 = OpLoad %int %38
+         %40 = OpAccessChain %_ptr_Uniform_float %u %int_1 %uint_1
+         %41 = OpLoad %float %40
+         %42 = OpConvertFToS %int %41
+         %43 = OpSGreaterThanEqual %bool %39 %42
+               OpBranch %36
+         %36 = OpLabel
+         %44 = OpPhi %bool %33 %5 %43 %35
+               OpSelectionMerge %46 None
+               OpBranchConditional %44 %45 %46
+         %45 = OpLabel
+               OpReturn
+         %46 = OpLabel
+         %54 = OpLoad %51 %uContent
+         %55 = OpLoad %v2int %p
+         %57 = OpConvertSToF %v2float %55
+         %59 = OpCompositeConstruct %v2float %float_0_5 %float_0_5
+         %60 = OpFAdd %v2float %57 %59
+         %62 = OpAccessChain %_ptr_Uniform_v4float %u %int_1
+         %63 = OpLoad %v4float %62
+         %64 = OpVectorShuffle %v2float %63 %63 0 1
+         %65 = OpFDiv %v2float %60 %64
+         %67 = OpImageSampleExplicitLod %v4float %54 %65 Lod %float_0
+               OpStore %c %67
+         %71 = OpLoad %68 %uOutput
+         %72 = OpLoad %v2int %p
+         %73 = OpLoad %v4float %c
+         %74 = OpLoad %v4float %c
+         %75 = OpVectorShuffle %v4float %74 %74 2 1 0 3
+         %81 = OpAccessChain %_ptr_Uniform_v4float %uInput %int_0 %int_0
+         %82 = OpLoad %v4float %81
+         %83 = OpFMul %v4float %75 %82
+         %84 = OpAccessChain %_ptr_Uniform_float %uInput %int_0 %int_1
+         %85 = OpLoad %float %84
+         %86 = OpCompositeConstruct %v4float %85 %85 %85 %85
+         %87 = OpExtInst %v4float %1 FMix %73 %83 %86
+               OpImageWrite %71 %72 %87
+               OpReturn
+               OpFunctionEnd

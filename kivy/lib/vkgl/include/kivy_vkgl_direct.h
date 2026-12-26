@@ -13,7 +13,10 @@
  *
  *   - Vulkan's own conventions. Clip space y = -1 is the top of the
  *     picture and depth runs 0...1; a target's first row is the top row of
- *     its picture, so a uv of (0, 0) is its top left.
+ *     its picture, so a uv of (0, 0) is its top left. GL keeps its own in
+ *     the same pictures: what GL draws into a target is turned over in its
+ *     vertex stage, and a draw of this part into what GL stores (last row
+ *     on top) goes through a viewport turned over.
  *   - A program is read out of its SPIR-V: its stages, vertex inputs,
  *     blocks with their members, samplers and images, with the names the
  *     module kept. Nothing about a shader is told twice.
@@ -251,10 +254,11 @@ typedef struct vkgl_direct_api {
     int (*current_rect)(int out[4]);
     void (*current_viewport)(int out[4]);
 
-    /* Draws a target as it is: a program whose sampler "image" (resource
-       0) is multiplied by its push constant "tint" (resource 1, 4 floats).
-       Three vertices. Owned by the library. */
-    vkgl_program *(*blit_program)(void);
+    /* Lays a target, as the picture it is, over the rectangle `rect` of what
+       is current (as current_rect gives one): premultiplied colour, times
+       the 4 floats of `tint` (NULL for none), honouring the scissor and the
+       stencil GL has set. 1 on success. */
+    int (*blit)(vkgl_target *target, const int rect[4], const float tint[4]);
 
     /* SPIR-V from its assembly text. `*words` is to be given back to
        release_words(). 1 on success. */
