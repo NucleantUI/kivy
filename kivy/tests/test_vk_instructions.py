@@ -13,10 +13,13 @@
 # Run with KIVY_WINDOW=vulkan KIVY_GL_BACKEND=vulkan. To keep the native
 # window off the screen: KCFG_GRAPHICS_WINDOW_STATE=hidden.
 
+from __future__ import annotations
+
 from array import array
 from functools import lru_cache
 import os
 import struct
+from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
@@ -29,29 +32,39 @@ from kivy.graphics.vk_instructions import (
     ShaderInput, VkCanvas, VkDraw, VkImage, VkInstructionGroup, VkMesh,
     VkRenderContext, VkShader, spirv_assemble)
 
-SHADERS = os.path.join(os.path.dirname(__file__), 'vk_shaders')
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
 
-BLACK = (0, 0, 0, 255)
-RED = (255, 0, 0, 255)
-GREEN = (0, 255, 0, 255)
-BLUE = (0, 0, 255, 255)
-NOTHING = (0, 0, 0, 0)
+    from kivy.core.window import WindowBase
+    from kivy.graphics.instructions import Canvas, Instruction
+
+    Pixel = tuple[int, ...]
+    Rgba = tuple[float, float, float, float]
+
+SHADERS: str = os.path.join(os.path.dirname(__file__), 'vk_shaders')
+
+BLACK: Pixel = (0, 0, 0, 255)
+RED: Pixel = (255, 0, 0, 255)
+GREEN: Pixel = (0, 255, 0, 255)
+BLUE: Pixel = (0, 0, 255, 255)
+NOTHING: Pixel = (0, 0, 0, 0)
 
 
 @pytest.fixture(autouse=True)
-def window():
+def window() -> WindowBase:
     from kivy.base import EventLoop
     EventLoop.ensure_window()
     return EventLoop.window
 
 
 @lru_cache(maxsize=None)
-def spirv(name):
+def spirv(name: str) -> bytes:
     with open(os.path.join(SHADERS, name + '.spvasm')) as stream:
         return spirv_assemble(stream.read())
 
 
-def make_fbo(width, height, **kwargs):
+def make_fbo(width: int, height: int, **kwargs: bool) -> Fbo:
     fbo = Fbo(size=(width, height), **kwargs)
     with fbo:
         ClearColor(0, 0, 0, 1)
@@ -59,25 +72,25 @@ def make_fbo(width, height, **kwargs):
     return fbo
 
 
-def at(fbo, x, y):
+def at(fbo: Fbo, x: int, y: int) -> Pixel:
     # A pixel of the Fbo, y counted from the bottom as Kivy does.
     fbo.draw()
     start = (y * fbo.size[0] + x) * 4
     return tuple(fbo.pixels[start:start + 4])
 
 
-def image_at(image, x, y):
+def image_at(image: VkImage, x: int, y: int) -> Pixel:
     # A pixel of a VkImage, y counted from the top.
     start = (y * image.width + x) * 4
     return tuple(image.pixels[start:start + 4])
 
 
-def near(got, want, slack=2):
+def near(got: Sequence[int], want: Sequence[int], slack: int = 2) -> bool:
     return len(got) == len(want) and all(
         abs(a - b) <= slack for a, b in zip(got, want))
 
 
-def red_and_green(canvas):
+def red_and_green(canvas: Canvas) -> None:
     # Red at the bottom left and green at the top right of 64 x 64.
     with canvas:
         Color(1, 0, 0, 1)
@@ -86,42 +99,101 @@ def red_and_green(canvas):
         Rectangle(pos=(32, 32), size=(32, 32))
 
 
+def counting(calls: list[int]) -> Callable[[Instruction], None]:
+    # What a Callback of Kivy's calls: notes that it was drawn.
+    def count(instruction: Instruction) -> None:
+        calls.append(1)
+    return count
+
+
 class Tint:
     # The input of tint.spvasm: struct Tint { vec4 color; float amount; }.
+    # Not a subclass of ShaderInput: having its two functions is enough.
 
-    def __init__(self, color=(1, 1, 1, 1), amount=1.):
-        self.color = color
-        self.amount = amount
+    LAYOUT: ClassVar[struct.Struct] = struct.Struct('<4ff')
 
-    def pack(self, into):
-        into += struct.pack('<4ff', *self.color, self.amount)
+    def __init__(
+            self, color: Rgba = (1., 1., 1., 1.), amount: float = 1.) -> None:
+        self.color: Rgba = color
+        self.amount: float = amount
+        self.buffers: list[bytearray] = []
+        self.lengths: list[int] = []
+
+    def packed_size(self) -> int:
+        return self.LAYOUT.size
+
+    def pack(self, into: bytearray) -> None:
+        # What it was handed is kept, for the tests to look at.
+        self.buffers.append(into)
+        self.lengths.append(len(into))
+        red, green, blue, alpha = self.color
+        self.LAYOUT.pack_into(into, 0, red, green, blue, alpha, self.amount)
 
 
-class Floats:
-    # The input of args.spvasm: float data[].
+class Floats(ShaderInput):
+    # The input of args.spvasm: float data[], as many as it has.
 
-    def __init__(self, *values):
+    def __init__(self, *values: float) -> None:
+        self.values: tuple[float, ...] = ()
+        self.layout: struct.Struct = struct.Struct('<0f')
+        self.set(*values)
+
+    def set(self, *values: float) -> None:
         self.values = values
+        self.layout = struct.Struct('<{}f'.format(len(values)))
 
-    def pack(self, into):
-        into += struct.pack('<{}f'.format(len(self.values)), *self.values)
+    def packed_size(self) -> int:
+        return self.layout.size
+
+    def pack(self, into: bytearray) -> None:
+        self.layout.pack_into(into, 0, *self.values)
+
+
+class Stream(ShaderInput):
+    # The same list of floats from an object that cannot say how long it is
+    # before it packs: it sets the length of the buffer itself.
+
+    def __init__(self, *values: float) -> None:
+        self.values: list[float] = list(values)
+        self.buffers: list[bytearray] = []
+
+    def packed_size(self) -> None:
+        return None
+
+    def pack(self, into: bytearray) -> None:
+        self.buffers.append(into)
+        size = 4 * len(self.values)
+        if len(into) != size:
+            into[:] = bytes(size)
+        struct.pack_into(
+            '<{}f'.format(len(self.values)), into, 0, *self.values)
+
+
+class Appends(ShaderInput):
+    # What an input must not do: say a size, then add to the buffer.
+
+    def packed_size(self) -> int:
+        return 20
+
+    def pack(self, into: bytearray) -> None:
+        into += struct.pack('<4ff', 1., 1., 1., 1., 1.)
 
 
 # SPIR-V
 
 
-def test_assembly_becomes_spirv():
+def test_assembly_becomes_spirv() -> None:
     data = spirv('swap')
     assert struct.unpack_from('<I', data)[0] == 0x07230203
     assert len(data) % 4 == 0
 
 
-def test_assembly_that_is_wrong_is_an_error():
+def test_assembly_that_is_wrong_is_an_error() -> None:
     with pytest.raises(ValueError):
         spirv_assemble('OpNothingOfTheKind')
 
 
-def test_a_shader_is_read_out_of_its_spirv():
+def test_a_shader_is_read_out_of_its_spirv() -> None:
     shader = VkShader(spirv('tint'))
     assert shader.kind == 'compute'
     assert shader.local_size == (8, 8, 1)
@@ -148,7 +220,7 @@ def test_a_shader_is_read_out_of_its_spirv():
     assert shader.input_block is block
 
 
-def test_the_stages_of_a_shader_can_come_from_one_module_or_several():
+def test_the_stages_of_a_shader_can_come_from_one_module_or_several() -> None:
     one = VkShader(spirv('graphics'))
     assert one.kind == 'graphics'
     assert [r['name'] for r in one.resources] == ['u']
@@ -167,14 +239,14 @@ def test_the_stages_of_a_shader_can_come_from_one_module_or_several():
     assert two.input_block is None
 
 
-def test_a_list_at_the_end_of_a_block_has_a_stride():
+def test_a_list_at_the_end_of_a_block_has_a_stride() -> None:
     shader = VkShader(spirv('args'))
     block = shader.input_block
     assert (block['name'], block['type_name']) == ('uArgs', 'ShaderArgs')
     assert (block['size'], block['stride']) == (0, 4)
 
 
-def test_push_constants_are_a_block():
+def test_push_constants_are_a_block() -> None:
     shader = VkShader(spirv('fragment'))
     block = shader.resources[0]
     assert block['kind'] == 'push_constants'
@@ -182,14 +254,14 @@ def test_push_constants_are_a_block():
         ('time', 0), ('resolution', 8), ('mouse', 16)]
 
 
-def test_a_spv_file_is_loaded(tmp_path):
+def test_a_spv_file_is_loaded(tmp_path: Path) -> None:
     path = tmp_path / 'swap.spv'
     path.write_bytes(spirv('swap'))
     assert VkShader(str(path)).kind == 'graphics'
     assert VkShader(path).kind == 'graphics'
 
 
-def test_what_is_not_spirv_is_an_error(tmp_path):
+def test_what_is_not_spirv_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         VkShader()
     with pytest.raises(ValueError):
@@ -205,7 +277,7 @@ def test_what_is_not_spirv_is_an_error(tmp_path):
         VkShader((spirv('swap'), 'no_such_entry_point'))
 
 
-def test_names_the_shader_does_not_have_are_errors():
+def test_names_the_shader_does_not_have_are_errors() -> None:
     shader = VkShader(spirv('texture'))
     with pytest.raises(KeyError):
         shader.set_texture('c', VkImage(1, 1))
@@ -221,7 +293,7 @@ def test_names_the_shader_does_not_have_are_errors():
 # Drawing with a shader
 
 
-def test_vertex_and_fragment_stages_of_one_module_draw():
+def test_vertex_and_fragment_stages_of_one_module_draw() -> None:
     fbo = make_fbo(64, 32)
     with fbo:
         context = VkRenderContext(spirv('graphics'))
@@ -234,7 +306,7 @@ def test_vertex_and_fragment_stages_of_one_module_draw():
     assert near(at(fbo, 62, 1), (249, 243, 64, 255))
 
 
-def test_a_fragment_stage_alone_covers_its_canvas():
+def test_a_fragment_stage_alone_covers_its_canvas() -> None:
     fbo = make_fbo(64, 32)
     with fbo:
         context = VkRenderContext(spirv('fragment'))
@@ -245,7 +317,7 @@ def test_a_fragment_stage_alone_covers_its_canvas():
     assert near(at(fbo, 62, 1), (249, 243, 32, 255))
 
 
-def test_a_canvas_with_a_rectangle_is_that_part_of_the_picture():
+def test_a_canvas_with_a_rectangle_is_that_part_of_the_picture() -> None:
     fbo = make_fbo(64, 32)
     with fbo:
         context = VkRenderContext(spirv('fragment'), rect=(16, 8, 32, 16))
@@ -259,7 +331,8 @@ def test_a_canvas_with_a_rectangle_is_that_part_of_the_picture():
     assert near(at(fbo, 47, 8), (251, 247, 16, 255))
 
 
-def test_the_pointer_is_given_from_the_top_left_of_the_canvas(window):
+def test_the_pointer_is_given_from_the_top_left_of_the_canvas(
+        window: WindowBase) -> None:
     was = window.mouse_pos
     try:
         # Kivy counts its y from the bottom of the window.
@@ -276,7 +349,7 @@ def test_the_pointer_is_given_from_the_top_left_of_the_canvas(window):
         window.mouse_pos = was
 
 
-def test_a_mesh_is_placed_by_kivys_matrices():
+def test_a_mesh_is_placed_by_kivys_matrices() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         context = VkRenderContext(spirv('mesh_vert'), spirv('mesh_frag'))
@@ -316,7 +389,8 @@ def test_a_mesh_is_placed_by_kivys_matrices():
     assert at(fbo, 16, 12) == RED
 
 
-def test_a_mesh_in_a_canvas_with_a_rectangle_stays_where_kivy_puts_it():
+def test_a_mesh_in_a_canvas_with_a_rectangle_stays_where_kivy_puts_it(
+        ) -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         context = VkRenderContext(
@@ -337,7 +411,7 @@ def test_a_mesh_in_a_canvas_with_a_rectangle_stays_where_kivy_puts_it():
     assert at(fbo, 36, 44) == BLACK
 
 
-def test_opacity_reaches_the_shader():
+def test_opacity_reaches_the_shader() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         context = VkRenderContext(spirv('mesh_vert'), spirv('mesh_frag'))
@@ -350,7 +424,7 @@ def test_opacity_reaches_the_shader():
     assert near(at(fbo, 8, 8), (128, 0, 0, 255))
 
 
-def test_blending_is_the_contexts():
+def test_blending_is_the_contexts() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         Color(0, 0, 1, 1)
@@ -369,7 +443,7 @@ def test_blending_is_the_contexts():
         context.blend = 'no such blending'
 
 
-def test_textures_are_given_by_name():
+def test_textures_are_given_by_name() -> None:
     fbo = make_fbo(64, 16)
     red = VkImage(4, 4)
     red.clear((1, 0, 0, 1))
@@ -391,7 +465,7 @@ def test_textures_are_given_by_name():
     assert at(fbo, 56, 8) == GREEN
 
 
-def test_a_texture_is_sampled_as_it_is_stored():
+def test_a_texture_is_sampled_as_it_is_stored() -> None:
     fbo = make_fbo(64, 16)
     rows = Texture.create(size=(1, 2), colorfmt='rgba')
     rows.mag_filter = rows.min_filter = 'nearest'
@@ -407,7 +481,7 @@ def test_a_texture_is_sampled_as_it_is_stored():
     assert at(fbo, 8, 3) == BLUE
 
 
-def test_a_compute_shader_does_not_draw():
+def test_a_compute_shader_does_not_draw() -> None:
     with pytest.raises(ValueError):
         VkRenderContext(spirv('tint'))
 
@@ -415,7 +489,7 @@ def test_a_compute_shader_does_not_draw():
 # The canvas and its image
 
 
-def test_a_canvas_draws_into_its_image_and_the_image_is_forwarded():
+def test_a_canvas_draws_into_its_image_and_the_image_is_forwarded() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -435,7 +509,7 @@ def test_a_canvas_draws_into_its_image_and_the_image_is_forwarded():
     assert image_at(image, 8, 8) == NOTHING
 
 
-def test_a_canvas_of_a_part_holds_kivys_drawing_where_it_is():
+def test_a_canvas_of_a_part_holds_kivys_drawing_where_it_is() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas(rect=(16, 8, 32, 16))
@@ -462,7 +536,9 @@ def test_a_canvas_of_a_part_holds_kivys_drawing_where_it_is():
     ((40, 40, 48, 48), (48, 48), (56, 56), (44, 44)),
     ((-16, 40, 96, 48), (48, 48), (56, 56), (44, 44)),
 ])
-def test_a_canvas_can_reach_outside_the_picture(rect, corner, inside, outside):
+def test_a_canvas_can_reach_outside_the_picture(
+        rect: tuple[int, int, int, int], corner: tuple[int, int],
+        inside: tuple[int, int], outside: tuple[int, int]) -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas(rect=rect)
@@ -480,7 +556,7 @@ def test_a_canvas_can_reach_outside_the_picture(rect, corner, inside, outside):
     assert at(fbo, *outside) == BLACK
 
 
-def test_the_image_is_laid_over_what_is_there():
+def test_the_image_is_laid_over_what_is_there() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         Color(0, 0, 1, 1)
@@ -494,7 +570,7 @@ def test_the_image_is_laid_over_what_is_there():
     assert near(at(fbo, 8, 8), (128, 0, 128, 255))
 
 
-def test_the_opacity_of_a_canvas_is_in_its_image():
+def test_the_opacity_of_a_canvas_is_in_its_image() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -504,13 +580,13 @@ def test_the_opacity_of_a_canvas_is_in_its_image():
     assert near(image_at(canvas.image, 8, 56), (128, 0, 0, 128))
 
 
-def test_content_is_drawn_once_until_it_changes():
+def test_content_is_drawn_once_until_it_changes() -> None:
     fbo = make_fbo(64, 64)
-    drawn = []
+    drawn: list[int] = []
     with fbo:
         canvas = VkCanvas()
     with canvas:
-        Callback(lambda instruction: drawn.append(1))
+        Callback(counting(drawn))
         Color(1, 0, 0, 1)
         rectangle = Rectangle(size=(64, 64))
     assert at(fbo, 8, 8) == RED
@@ -533,7 +609,7 @@ def test_content_is_drawn_once_until_it_changes():
     assert len(drawn) == 2
 
 
-def test_canvases_nest():
+def test_canvases_nest() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         outer = VkCanvas()
@@ -562,7 +638,7 @@ def test_canvases_nest():
     assert at(fbo, 32, 32) == BLACK
 
 
-def test_a_scissor_clips_where_the_image_is_shown_not_the_image():
+def test_a_scissor_clips_where_the_image_is_shown_not_the_image() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         ScissorPush(x=0, y=0, width=32, height=64)
@@ -576,7 +652,7 @@ def test_a_scissor_clips_where_the_image_is_shown_not_the_image():
     assert image_at(canvas.image, 48, 32) == RED
 
 
-def test_a_scissor_inside_a_canvas_clips_what_is_drawn_into_it():
+def test_a_scissor_inside_a_canvas_clips_what_is_drawn_into_it() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -598,7 +674,7 @@ def test_a_scissor_inside_a_canvas_clips_what_is_drawn_into_it():
     assert at(fbo, 56, 32) == BLACK
 
 
-def test_a_stencil_clips_where_the_image_is_shown():
+def test_a_stencil_clips_where_the_image_is_shown() -> None:
     fbo = make_fbo(64, 64, with_stencilbuffer=True)
     with fbo:
         StencilPush()
@@ -616,7 +692,7 @@ def test_a_stencil_clips_where_the_image_is_shown():
     assert image_at(canvas.image, 48, 32) == RED
 
 
-def test_a_stencil_inside_a_canvas_is_its_own():
+def test_a_stencil_inside_a_canvas_is_its_own() -> None:
     fbo = make_fbo(64, 64, with_stencilbuffer=True)
     with fbo:
         StencilPush()
@@ -643,11 +719,11 @@ def test_a_stencil_inside_a_canvas_is_its_own():
     assert image_at(canvas.image, 48, 16) == NOTHING
 
 
-def test_a_widget_can_have_the_canvas():
+def test_a_widget_can_have_the_canvas() -> None:
     from kivy.uix.widget import Widget
 
     class Picture(Widget):
-        def __init__(self, **kwargs):
+        def __init__(self, **kwargs: object) -> None:
             self.canvas = VkCanvas()
             super().__init__(**kwargs)
             with self.canvas:
@@ -668,11 +744,12 @@ def test_a_widget_can_have_the_canvas():
     fbo.remove(widget.canvas)
 
 
-def test_the_window_shows_a_widget_with_the_canvas(window):
+def test_the_window_shows_a_widget_with_the_canvas(
+        window: WindowBase) -> None:
     from kivy.uix.widget import Widget
 
     class Picture(Widget):
-        def __init__(self, **kwargs):
+        def __init__(self, **kwargs: object) -> None:
             self.canvas = VkCanvas()
             super().__init__(**kwargs)
             with self.canvas:
@@ -680,7 +757,7 @@ def test_the_window_shows_a_widget_with_the_canvas(window):
                 Color(1, 0, 0, 1)
                 Rectangle(size=(window.width / 2., window.height / 2.))
 
-    def shown():
+    def shown() -> tuple[Pixel, Pixel]:
         # What the window hands to the display: its size, and the middle
         # of its bottom left and of its top right quarter.
         surface = window._win.surface
@@ -692,7 +769,7 @@ def test_the_window_shows_a_widget_with_the_canvas(window):
             pytest.skip('the swapchain cannot be read back here')
         width, height, pixels = image
 
-        def pixel(x, y):
+        def pixel(x: int, y: int) -> Pixel:
             start = (y * width + x) * 4
             return tuple(pixels[start:start + 4])
 
@@ -716,7 +793,7 @@ def test_the_window_shows_a_widget_with_the_canvas(window):
         window.remove_widget(widget)
 
 
-def test_a_group_of_instructions_is_drawn_with_the_context():
+def test_a_group_of_instructions_is_drawn_with_the_context() -> None:
     fbo = make_fbo(64, 32)
     with fbo:
         context = VkRenderContext(spirv('fragment'))
@@ -731,7 +808,7 @@ def test_a_group_of_instructions_is_drawn_with_the_context():
 # Post shaders
 
 
-def test_a_compute_post_shader_makes_the_image_from_the_content():
+def test_a_compute_post_shader_makes_the_image_from_the_content() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -758,7 +835,7 @@ def test_a_compute_post_shader_makes_the_image_from_the_content():
         canvas.remove_post_shader(shader)
 
 
-def test_a_graphics_post_shader_makes_the_image_from_the_content():
+def test_a_graphics_post_shader_makes_the_image_from_the_content() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -775,7 +852,7 @@ def test_a_graphics_post_shader_makes_the_image_from_the_content():
     assert at(fbo, 8, 8) == RED
 
 
-def test_post_shaders_run_in_the_order_they_were_added():
+def test_post_shaders_run_in_the_order_they_were_added() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -801,8 +878,8 @@ def test_post_shaders_run_in_the_order_they_were_added():
     assert at(fbo, 56, 56) == BLUE
 
 
-def test_the_input_of_a_shader_packs_itself():
-    tint = Tint(color=(1, 1, .5, 1))
+def test_the_input_of_a_shader_packs_itself() -> None:
+    tint = Tint(color=(1., 1., .5, 1.))
     assert isinstance(tint, ShaderInput)
     assert not isinstance(object(), ShaderInput)
 
@@ -824,7 +901,115 @@ def test_the_input_of_a_shader_packs_itself():
     assert at(fbo, 8, 8) == BLUE
 
 
-def test_bytes_are_an_input_too():
+def test_the_input_packs_into_one_buffer_when_given_and_at_update() -> None:
+    tint = Tint()
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    shader = canvas.add_post_shader(VkShader(spirv('tint'), input=tint))
+    # Packed once, when it was given, into a buffer already as long as it
+    # said it is.
+    assert tint.lengths == [20]
+    for _ in range(3):
+        fbo.ask_update()
+        canvas.ask_update()
+        assert at(fbo, 8, 8) == BLUE
+    # Drawing does not pack.
+    assert tint.lengths == [20]
+
+    tint.amount = 0.
+    shader.update()
+    assert at(fbo, 8, 8) == RED
+    # Packed again, into the same buffer.
+    assert tint.lengths == [20, 20]
+    assert tint.buffers[0] is tint.buffers[1]
+    assert struct.unpack('<4ff', tint.buffers[0]) == (1., 1., 1., 1., 0.)
+
+    # What a texture or a flag of the shader changes does not pack either.
+    shader.animated = True
+    shader.animated = False
+    assert tint.lengths == [20, 20]
+
+
+def test_an_input_that_adds_to_its_buffer_is_an_error() -> None:
+    with pytest.raises(ValueError, match='pack_into'):
+        VkShader(spirv('tint'), input=Appends())
+    shader = VkShader(spirv('tint'))
+    with pytest.raises(ValueError, match='pack_into'):
+        shader.input = Appends()
+    assert shader.input is None
+
+
+def test_what_cannot_pack_is_not_an_input() -> None:
+    class OnlyPacks:
+        def pack(self, into: bytearray) -> None:
+            into[:4] = bytes(4)
+
+    class WrongSize(ShaderInput):
+        def packed_size(self) -> int:
+            return 'twenty'    # type: ignore[return-value]
+
+        def pack(self, into: bytearray) -> None:
+            into[:4] = bytes(4)
+
+    class TooLong(ShaderInput):
+        def packed_size(self) -> int:
+            return 64
+
+        def pack(self, into: bytearray) -> None:
+            into[:4] = bytes(4)
+
+    shader = VkShader(spirv('tint'))
+    assert not isinstance(OnlyPacks(), ShaderInput)
+    with pytest.raises(TypeError):
+        shader.input = OnlyPacks()
+    with pytest.raises(TypeError):
+        shader.input = object()
+    with pytest.raises(TypeError):
+        shader.input = WrongSize()
+    # More bytes than a block that is not a list holds.
+    with pytest.raises(ValueError):
+        shader.set_block('u', TooLong())
+    with pytest.raises(ValueError):
+        shader.set_block('u', bytes(64))
+    assert shader.input is None
+
+
+def test_an_input_of_a_size_that_changes_gets_a_buffer_of_the_new_size(
+        ) -> None:
+    floats = Floats(.2, .4, .6)
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    shader = canvas.add_post_shader(VkShader(spirv('args'), input=floats))
+    assert near(at(fbo, 8, 8), (51, 102, 153, 255))
+    assert near(at(fbo, 60, 60), (51, 102, 153, 255))
+    floats.set(1., 0., 0., 1., 1.)
+    shader.update()
+    assert at(fbo, 8, 8) == RED
+
+
+def test_an_input_that_cannot_say_its_size_sets_the_length_itself() -> None:
+    stream = Stream(0., 1., 0.)
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    shader = canvas.add_post_shader(VkShader(spirv('args'), input=stream))
+    assert at(fbo, 8, 8) == GREEN
+    stream.values[:] = (0., 0., 1.)
+    shader.update()
+    assert at(fbo, 8, 8) == BLUE
+    stream.values[:] = (1., 0., 0., 1.)
+    shader.update()
+    assert at(fbo, 8, 8) == RED
+    # One buffer all along, as the object left it.
+    assert all(buffer is stream.buffers[0] for buffer in stream.buffers)
+    assert len(stream.buffers) == 3
+    assert len(stream.buffers[0]) == 16
+
+
+def test_bytes_are_an_input_too() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         canvas = VkCanvas()
@@ -837,8 +1022,16 @@ def test_bytes_are_an_input_too():
     shader.input = Floats(0., 0., 1.)
     assert at(fbo, 8, 8) == BLUE
 
+    # A bytearray is bound as it is: written into, and the shader told so.
+    data = bytearray(12)
+    shader.input = data
+    assert at(fbo, 8, 8) == BLACK
+    struct.pack_into('<3f', data, 0, 0., 1., 0.)
+    shader.update()
+    assert at(fbo, 8, 8) == GREEN
 
-def test_a_post_shader_of_a_part_of_the_picture():
+
+def test_a_post_shader_of_a_part_of_the_picture() -> None:
     fbo = make_fbo(64, 64)
     with fbo:
         Color(1, 0, 0, 1)
@@ -853,16 +1046,16 @@ def test_a_post_shader_of_a_part_of_the_picture():
     assert canvas.image.size == (32, 64)
 
 
-def test_an_animated_shader_asks_for_every_frame():
+def test_an_animated_shader_asks_for_every_frame() -> None:
     from kivy.clock import Clock
     fbo = make_fbo(64, 64)
-    frames = []
-    drawn = []
+    frames: list[int] = []
+    drawn: list[int] = []
     with fbo:
-        Callback(lambda instruction: frames.append(1))
+        Callback(counting(frames))
         canvas = VkCanvas()
     with canvas:
-        Callback(lambda instruction: drawn.append(1))
+        Callback(counting(drawn))
         Color(1, 0, 0, 1)
         Rectangle(size=(64, 64))
     shader = canvas.add_post_shader(

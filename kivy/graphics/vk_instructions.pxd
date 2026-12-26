@@ -1,3 +1,5 @@
+from libc.stdint cimport uint32_t
+
 from kivy.graphics.instructions cimport Instruction, InstructionGroup, Canvas
 from kivy.graphics.vulkan_backend.vkgl_direct cimport (
     vkgl_program, vkgl_target, vkgl_binding, vkgl_attribute)
@@ -6,6 +8,41 @@ cdef class VkImage
 cdef class VkShader
 cdef class VkCanvas
 cdef class VkRenderContext
+
+
+# What the host knows at a draw, as the blocks take it.
+cdef struct HostValues:
+    float time_info[4]
+    float res[4]
+    float mouse_info[4]
+    float projection[16]
+    float modelview[16]
+    float opacity
+
+
+# One member of a block that the host writes: which of its values, and
+# where. A vector is `count` floats; a matrix is `vectors` of `width` floats,
+# `stride` bytes apart.
+cdef struct HostMember:
+    int resource
+    int what
+    int offset
+    int count
+    int vectors
+    int width
+    int stride
+    bint row_major
+    bint active
+
+
+# What the content of a canvas was drawn with.
+cdef struct CanvasKey:
+    int px[4]
+    int viewport[4]
+    int has_context
+    double projection[16]
+    double modelview[16]
+    double opacity
 
 
 cdef class VkImage:
@@ -22,22 +59,34 @@ cdef class VkShader:
     cdef bint _fullscreen
     cdef tuple _resources
     cdef tuple _local_size
-    cdef frozenset _wants
+    cdef uint32_t _local[3]
+    cdef int _resource_count
+    cdef int *_kinds
+    cdef int *_counts
+    cdef HostMember *_members
+    cdef int _member_count
+    cdef int _wants
     cdef object _input
+    cdef object _input_given
     cdef int _input_index
     cdef dict _blocks
-    cdef dict _textures
+    cdef list _data
+    cdef list _host_buffers
+    cdef list _samplers
     cdef int _content_index
+    cdef int _content_slot
     cdef bint _animated
     cdef vkgl_binding *_bindings
     cdef int _capacity
-    cdef list _keep
     cdef object _users
 
     cdef int _reflect(self) except -1
     cdef int _find(self, name, tuple kinds) except -2
-    cdef bytes _block_bytes(self, int index, dict resource, dict host)
-    cdef int fill(self, dict host, VkImage content, VkImage output) except -1
+    cdef int _plan(self) except -1
+    cdef void _changed(self)
+    cdef void _write_host(self, const HostValues *host) noexcept
+    cdef int fill(
+        self, const int *px, VkImage content, VkImage output) except -1
 
 
 cdef class VkInstruction(Instruction):
@@ -50,13 +99,15 @@ cdef class VkInstructionGroup(InstructionGroup):
 
 
 cdef class VkCanvas(Canvas):
-    cdef object _rect
+    cdef tuple _rect
+    cdef double _rect_values[4]
     cdef list _post
     cdef VkImage _content
     cdef VkImage _spare_a
     cdef VkImage _spare_b
     cdef VkImage _image
-    cdef object _key
+    cdef CanvasKey _key
+    cdef bint _has_key
     cdef bint _passes_dirty
     cdef int _px[4]
     cdef object _clock_event
