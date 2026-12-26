@@ -1,7 +1,6 @@
 __all__ = ('WindowVulkan', )
 
 from collections import deque
-from os import environ
 from os.path import join
 import sys
 
@@ -10,25 +9,18 @@ from kivy.base import EventLoop
 from kivy.clock import Clock
 from kivy.config import Config
 from kivy.core.window import WindowBase
+from kivy.core.window import _window_vulkan as _native
+from kivy.core.window._window_vulkan import _WindowVulkanStorage
 from kivy.event import EventDispatcher
-from kivy.graphics.vulkan_backend.vulkan_context import VulkanSurface
 from kivy.input.motionevent import MotionEvent
 from kivy.input.provider import MotionEventProvider
 from kivy.logger import Logger
 from kivy.resources import resource_find
 from kivy.utils import platform
 
-HEADLESS = environ.get('KIVY_VULKAN_HEADLESS', '0').lower() not in (
-    '', '0', 'false', 'no')
-
-if not HEADLESS:
-    # An ImportError here makes Kivy go on to its next window provider.
-    from kivy.core.window import _window_vulkan as _native
-    from kivy.core.window._window_vulkan import _WindowVulkanStorage
-
 
 # SDL's modifier bits and key codes: Kivy's key handling is written in them,
-# so every storage delivers them, whatever the platform calls its keys.
+# so the storage delivers them, whatever the platform calls its keys.
 KMOD_NONE = 0x0000
 KMOD_LSHIFT = 0x0001
 KMOD_RSHIFT = 0x0002
@@ -92,178 +84,6 @@ SDLK_F13 = 1073741894
 SDLK_F14 = 1073741895
 SDLK_F15 = 1073741896
 SDLK_AC_BACK = 1073742106
-
-
-class _HeadlessStorage:
-    def __init__(self):
-        self.surface = None
-        self._size = [0, 0]
-        self._pos = (0, 0)
-        self._opacity = 1.
-        self._events = deque()
-        self._event_filter = None
-        self._keyboard_shown = False
-
-    # -- lifetime
-
-    def set_event_filter(self, event_filter):
-        # A native storage calls it for what cannot wait for poll():
-        # ('windowresized', w, h) while the system holds the event loop
-        # during a live resize, and the app_* actions on mobile.
-        self._event_filter = event_filter
-
-    def setup_window(self, x, y, width, height, borderless, fullscreen,
-                     resizable, state):
-        self._size = [int(width), int(height)]
-        self.surface = VulkanSurface(*self.window_pixel_size)
-        return tuple(self._size)
-
-    def teardown_window(self):
-        if self.surface is not None:
-            self.surface.destroy()
-            self.surface = None
-
-    def resize_window(self, width, height):
-        size = [int(width), int(height)]
-        if size == self._size:
-            return
-        self._size = size
-        if self.surface is not None:
-            self.surface.resize(*self.window_pixel_size)
-
-    def make_current(self):
-        if self.surface is not None:
-            self.surface.make_current()
-
-    def flip(self):
-        if self.surface is not None:
-            self.surface.present()
-
-    # -- events
-
-    def push(self, *event):
-        self._events.append(event)
-
-    def test_event(self, kind, x=0., y=0., a=0, b=0, text=None):
-        # There is no system to make an event of.
-        return False
-
-    def poll(self):
-        if not self._events:
-            return False
-        return self._events.popleft()
-
-    def wait_event(self):
-        pass
-
-    def get_current_key_modifiers(self):
-        return KMOD_NONE
-
-    def get_relative_mouse_pos(self):
-        return 0, 0
-
-    # -- metrics
-
-    @property
-    def window_size(self):
-        return list(self._size)
-
-    @property
-    def window_pixel_size(self):
-        density = self.get_window_pixel_density()
-        return int(self._size[0] * density), int(self._size[1] * density)
-
-    def get_window_pixel_density(self):
-        return 1.
-
-    def get_window_display_scale(self):
-        return 1.
-
-    def get_window_pos(self):
-        return self._pos
-
-    def get_window_opacity(self):
-        return self._opacity
-
-    def get_window_info(self):
-        return None
-
-    def get_native_handle(self):
-        return None
-
-    def get_system_theme(self):
-        return 'unknown'
-
-    # -- commands
-
-    def set_window_pos(self, x, y):
-        self._pos = (x, y)
-
-    def set_window_opacity(self, opacity):
-        self._opacity = min(1., max(0., opacity))
-        return True
-
-    def set_window_title(self, title):
-        pass
-
-    def set_window_icon(self, filename):
-        pass
-
-    def set_minimum_size(self, width, height):
-        pass
-
-    def set_always_on_top(self, always_on_top):
-        pass
-
-    def set_allow_screensaver(self, allow_screensaver):
-        pass
-
-    def set_border_state(self, borderless):
-        pass
-
-    def set_fullscreen_mode(self, mode):
-        pass
-
-    def maximize_window(self):
-        pass
-
-    def minimize_window(self):
-        pass
-
-    def restore_window(self):
-        pass
-
-    def hide_window(self):
-        pass
-
-    def show_window(self):
-        pass
-
-    def raise_window(self):
-        pass
-
-    def set_cursor_visible(self, visible):
-        pass
-
-    def set_system_cursor(self, name):
-        return False
-
-    def grab_mouse(self, grab):
-        pass
-
-    def show_keyboard(self, system_keyboard, softinput_mode, input_type,
-                      keyboard_suggestions=True):
-        self._keyboard_shown = True
-
-    def hide_keyboard(self):
-        self._keyboard_shown = False
-
-    def is_keyboard_shown(self):
-        return self._keyboard_shown
-
-
-def _make_storage():
-    return _HeadlessStorage() if HEADLESS else _WindowVulkanStorage()
 
 
 class _DisplayFrames:
@@ -357,7 +177,7 @@ class WindowVulkan(WindowBase):
         self._drop_pos = None
         self._first_flip_done = False
         self._vulkan_keyboard = None
-        self._win = _make_storage()
+        self._win = _WindowVulkanStorage()
         self._mouse_x = self._mouse_y = -1
         self._mouse_buttons_down = set()
         self.command_keys = {
@@ -427,8 +247,7 @@ class WindowVulkan(WindowBase):
                 pos[0], pos[1], w, h, self.borderless, self.fullscreen,
                 resizable, state)
 
-            if getattr(self._win, 'frame_sync', False):
-                Clock.frame_source = _DisplayFrames()
+            Clock.frame_source = _DisplayFrames()
 
             self._update_density()
             self._update_dpi()

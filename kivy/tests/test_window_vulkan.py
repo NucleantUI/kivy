@@ -1,14 +1,13 @@
 # The Vulkan window provider (kivy.core.window.window_vulkan).
 #
-# Three kinds of tests:
+# Four kinds of tests:
 #
 # * Kivy's half on a fake storage. These need no window, and are what
 #   test_window_sdl3_*.py check for the SDL window.
-# * Kivy's half on the storage it really runs on, headless or native, with the
-#   storage's events given by hand.
+# * Kivy's half on the storage it really runs on, the native window, with
+#   the storage's events given by hand.
 # * The native window: made-up events of the system through to Kivy's events,
-#   the size, the image handed to the display, the clipboard. Skipped on the
-#   headless window (KIVY_VULKAN_HEADLESS=1).
+#   the size, the image handed to the display, the clipboard.
 # * More than one window at once: the provider has nothing that ties it to a
 #   single one.
 #
@@ -98,7 +97,8 @@ def test_back_key_is_escape_on_android(window_vulkan, platform, expected):
 
     cls = window_vulkan.WindowVulkan
     with mock.patch.object(window_vulkan, 'platform', platform), \
-            mock.patch.object(window_vulkan, '_make_storage') as storage, \
+            mock.patch.object(
+                window_vulkan, '_WindowVulkanStorage') as storage, \
             mock.patch.object(window_vulkan.WindowBase, '__init__'), \
             mock.patch.object(EventLoop, 'quit', False):
         storage.return_value.poll.side_effect = (
@@ -352,10 +352,8 @@ def test_system_size_resizes_window_and_surface(window):
 
 @pytest.fixture
 def native(window):
-    # The window, when it is a native one; skipped on the headless one.
-    if not hasattr(window._win, 'get_native_handle') or \
-            window._win.get_native_handle() is None:
-        pytest.skip('needs the native window, not the headless one')
+    # The window, for the tests of its native half.
+    assert window._win.get_native_handle()
     return window
 
 
@@ -576,9 +574,7 @@ def test_native_cursor_names(native):
 
 
 def test_clipboard_round_trip(window_vulkan):
-    native = pytest.importorskip(
-        'kivy.core.window._window_vulkan',
-        reason='this platform has no native code for the Vulkan window')
+    from kivy.core.window import _window_vulkan as native
     from kivy.core.clipboard.clipboard_vulkan import ClipboardVulkan
 
     # A clipboard of the test's own: what the user copied stays.
@@ -601,7 +597,8 @@ def test_clipboard_round_trip(window_vulkan):
 def test_every_window_is_an_object_of_its_own(window_vulkan):
     cls = window_vulkan.WindowVulkan
     with mock.patch.object(window_vulkan.WindowBase, '__init__'), \
-            mock.patch.object(window_vulkan, '_make_storage', FakeStorage):
+            mock.patch.object(
+                window_vulkan, '_WindowVulkanStorage', FakeStorage):
         one, two = cls(), cls()
     assert one is not two
     assert one._win is not two._win

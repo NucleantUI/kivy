@@ -862,7 +862,7 @@ VULKAN_PLATFORMS = {
         'platform_source': 'vkgl_platform_apple.cpp',
         # The native window (core/window/_window_vulkan.pyx): the file that
         # implements _window_vulkan_implem.h here, and what it needs. A
-        # platform with no 'window_source' has the headless window only.
+        # platform with no 'window_source' has no Vulkan window.
         'window_source': 'core/window/_window_vulkan_macos.m',
         'window_flags': {
             'extra_compile_args': ['-fobjc-arc'],
