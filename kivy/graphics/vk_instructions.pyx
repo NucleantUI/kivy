@@ -168,7 +168,7 @@ class ShaderInput(Protocol):
     def packed_size(self) -> int | None:
         ...
 
-    def pack(self, into: ShaderBuffer) -> None:
+    def pack(self, buffer: ShaderBuffer) -> None:
         ...
 
 

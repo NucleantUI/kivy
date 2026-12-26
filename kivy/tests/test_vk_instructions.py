@@ -122,11 +122,11 @@ class Tint:
     def packed_size(self) -> int:
         return self.PACKED.size
 
-    def pack(self, into: ShaderBuffer) -> None:
+    def pack(self, buffer: ShaderBuffer) -> None:
         # What it was handed is kept, for the tests to look at.
-        self.buffers.append(into)
-        self.lengths.append(len(into))
-        into.pack(self.PACKED, *self.color, self.amount)
+        self.buffers.append(buffer)
+        self.lengths.append(len(buffer))
+        buffer.pack(self.PACKED, *self.color, self.amount)
 
 
 class Floats(ShaderInput):
@@ -145,8 +145,8 @@ class Floats(ShaderInput):
     def packed_size(self) -> int:
         return self.packed.size
 
-    def pack(self, into: ShaderBuffer) -> None:
-        into.pack(self.packed, *self.values)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.pack(self.packed, *self.values)
 
 
 class Stream(ShaderInput):
@@ -161,10 +161,10 @@ class Stream(ShaderInput):
     def packed_size(self) -> None:
         return None
 
-    def pack(self, into: ShaderBuffer) -> None:
-        self.buffers.append(into)
-        into.pack_floats(self.values)
-        self.capacities.append(into.capacity)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        self.buffers.append(buffer)
+        buffer.pack_floats(self.values)
+        self.capacities.append(buffer.capacity)
 
 
 class Mixed(ShaderInput):
@@ -191,12 +191,12 @@ class Mixed(ShaderInput):
     def packed_size(self) -> None:
         return None
 
-    def pack(self, into: ShaderBuffer) -> None:
-        self.buffer = into
-        into.pack(
+    def pack(self, buffer: ShaderBuffer) -> None:
+        self.buffer = buffer
+        buffer.pack(
             self.HEAD, *self.tint, self.blend, self.steps, self.mask,
             self.on, *self.shift)
-        into.pack_floats(self.levels)
+        buffer.pack_floats(self.levels)
 
 
 class Light:
@@ -211,8 +211,8 @@ class Light:
         self.power: float = power
         self.colour: Rgba = colour
 
-    def pack(self, into: ShaderBuffer) -> None:
-        into.pack(self.PACKED, self.x, 0., 0., self.power, *self.colour)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.pack(self.PACKED, self.x, 0., 0., self.power, *self.colour)
 
 
 class Lights(ShaderInput):
@@ -225,10 +225,10 @@ class Lights(ShaderInput):
     def packed_size(self) -> None:
         return None
 
-    def pack(self, into: ShaderBuffer) -> None:
-        self.buffer = into
+    def pack(self, buffer: ShaderBuffer) -> None:
+        self.buffer = buffer
         for light in self.lights:
-            light.pack(into)
+            light.pack(buffer)
 
 
 class Appends(ShaderInput):
@@ -237,8 +237,8 @@ class Appends(ShaderInput):
     def packed_size(self) -> int:
         return 20
 
-    def pack(self, into: ShaderBuffer) -> None:
-        into += struct.pack('<4ff', 1., 1., 1., 1., 1.)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer += struct.pack('<4ff', 1., 1., 1., 1., 1.)
 
 
 class Resizes(ShaderInput):
@@ -247,8 +247,8 @@ class Resizes(ShaderInput):
     def packed_size(self) -> int:
         return 20
 
-    def pack(self, into: ShaderBuffer) -> None:
-        into.resize(24)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.resize(24)
 
 
 # SPIR-V
@@ -1084,8 +1084,8 @@ class Overruns(ShaderInput):
     def packed_size(self) -> int:
         return 20
 
-    def pack(self, into: ShaderBuffer) -> None:
-        into.pack('<4f f f', 1., 1., 1., 1., 1., 1.)
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.pack('<4f f f', 1., 1., 1., 1., 1., 1.)
 
 
 def test_the_input_packs_into_one_buffer_when_given_and_at_update() -> None:
@@ -1306,22 +1306,22 @@ def test_a_buffer_packs_where_it_is_at_and_moves_on() -> None:
 
 def test_what_cannot_pack_is_not_an_input() -> None:
     class OnlyPacks:
-        def pack(self, into: ShaderBuffer) -> None:
-            struct.pack_into('<f', into, 0, 1.)
+        def pack(self, buffer: ShaderBuffer) -> None:
+            buffer.pack('<f', 1.)
 
     class WrongSize(ShaderInput):
         def packed_size(self) -> int:
             return 'twenty'    # type: ignore[return-value]
 
-        def pack(self, into: ShaderBuffer) -> None:
-            struct.pack_into('<f', into, 0, 1.)
+        def pack(self, buffer: ShaderBuffer) -> None:
+            buffer.pack('<f', 1.)
 
     class TooLong(ShaderInput):
         def packed_size(self) -> int:
             return 64
 
-        def pack(self, into: ShaderBuffer) -> None:
-            struct.pack_into('<f', into, 0, 1.)
+        def pack(self, buffer: ShaderBuffer) -> None:
+            buffer.pack('<f', 1.)
 
     shader = VkShader(spirv('tint'))
     assert not isinstance(OnlyPacks(), ShaderInput)

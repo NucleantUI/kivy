@@ -29,8 +29,8 @@ canvas can run shaders over what was drawn into it::
         def packed_size(self) -> int:
             return self.PACKED.size
 
-        def pack(self, into: ShaderBuffer) -> None:
-            into.pack(self.PACKED, self.strength, self.speed)
+        def pack(self, buffer: ShaderBuffer) -> None:
+            buffer.pack(self.PACKED, self.strength, self.speed)
 
 
     class Picture(Widget):
@@ -175,14 +175,14 @@ class ShaderBuffer:
             # lit: bool. The format names each kind; a bool is 4 bytes.
             PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f i I')
 
-            def pack(self, into: ShaderBuffer) -> None:
-                into.pack(
+            def pack(self, buffer: ShaderBuffer) -> None:
+                buffer.pack(
                     self.PACKED, *self.tint, self.blend, self.steps,
                     self.lit)
 
     What is packed next lands after it, so an input made of other things
     hands the same buffer on: a class inside the class and each element of
-    a list pack themselves with ``value.pack(into)``, and a list of numbers
+    a list pack themselves with ``value.pack(buffer)``, and a list of numbers
     is :meth:`pack_floats`, :meth:`pack_ints` or :meth:`pack_uints`. Where
     the shader's layout skips bytes (``std430``: a ``float3`` and a
     ``float4`` start on a multiple of 16, a ``float2`` on one of 8, and a
@@ -342,8 +342,8 @@ class ShaderInput(Protocol):
             def packed_size(self) -> int:
                 return self.PACKED.size
 
-            def pack(self, into: ShaderBuffer) -> None:
-                into.pack(
+            def pack(self, buffer: ShaderBuffer) -> None:
+                buffer.pack(
                     self.PACKED, *self.tint, self.blend, self.steps,
                     self.mask, self.lit)
 
@@ -354,8 +354,8 @@ class ShaderInput(Protocol):
             # position: float3, power: float, colour: float4.
             PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f 4f')
 
-            def pack(self, into: ShaderBuffer) -> None:
-                into.pack(
+            def pack(self, buffer: ShaderBuffer) -> None:
+                buffer.pack(
                     self.PACKED, *self.position, self.power, *self.colour)
 
 
@@ -365,9 +365,9 @@ class ShaderInput(Protocol):
             def packed_size(self) -> None:
                 return None
 
-            def pack(self, into: ShaderBuffer) -> None:
+            def pack(self, buffer: ShaderBuffer) -> None:
                 for light in self.lights:
-                    light.pack(into)
+                    light.pack(buffer)
 
     The shader keeps one buffer for the object and hands that same buffer
     to :meth:`pack` every time, so nothing is made for a value or for a
@@ -389,12 +389,12 @@ class ShaderInput(Protocol):
         then starts as long as the shader declares the block, and becomes
         as long as what is packed into it.'''
 
-    def pack(self, into: ShaderBuffer) -> None:
-        '''Pack the values into `into`, in the order the shader declares
+    def pack(self, buffer: ShaderBuffer) -> None:
+        '''Pack the values into `buffer`, in the order the shader declares
         them: :meth:`ShaderBuffer.pack` with the format of the class, and
-        ``value.pack(into)`` for a value that packs itself.
+        ``value.pack(buffer)`` for a value that packs itself.
 
-        `into` is the shader's buffer for this object, the same one at
+        `buffer` is the one the shader keeps for this object, the same at
         every call, at its start.'''
 
 
