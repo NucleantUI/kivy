@@ -260,6 +260,15 @@ typedef struct vkgl_direct_api {
        stencil GL has set. 1 on success. */
     int (*blit)(vkgl_target *target, const int rect[4], const float tint[4]);
 
+    /* Lays a GL texture over the whole of a target, in place of what it
+       held: the place (x, y) of the target, (0, 0) at the start of its
+       first row and (1, 1) at the end of its last, reads the texture at
+       (x, y) * place[0..1] + place[2..3]. That turns over the rows of a
+       texture stored the other way round, and takes a region out of a
+       larger one. Sampled the way the texture's parameters say. 1 on
+       success. */
+    int (*copy_texture)(vkgl_target *target, uint32_t texture, const float place[4]);
+
     /* SPIR-V from its assembly text. `*words` is to be given back to
        release_words(). 1 on success. */
     int (*assemble)(const char *text, size_t length, uint32_t **words, size_t *word_count);

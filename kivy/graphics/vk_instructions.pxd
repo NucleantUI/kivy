@@ -1,6 +1,7 @@
 from libc.stdint cimport uint32_t
 
 from kivy.graphics.instructions cimport Instruction, InstructionGroup, Canvas
+from kivy.graphics.texture cimport Texture
 from kivy.graphics.vulkan_backend.vkgl_direct cimport (
     vkgl_program, vkgl_target, vkgl_binding, vkgl_attribute)
 
@@ -73,6 +74,7 @@ cdef class VkShader:
     cdef list _data
     cdef list _host_buffers
     cdef list _samplers
+    cdef list _copies
     cdef int _content_index
     cdef int _content_slot
     cdef bint _animated
@@ -85,6 +87,7 @@ cdef class VkShader:
     cdef int _plan(self) except -1
     cdef void _changed(self)
     cdef void _write_host(self, const HostValues *host) noexcept
+    cdef VkImage _upright(self, int index, int element, Texture texture)
     cdef int fill(
         self, const int *px, VkImage content, VkImage output) except -1
 

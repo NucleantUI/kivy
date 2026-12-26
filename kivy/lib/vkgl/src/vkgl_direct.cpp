@@ -1365,6 +1365,35 @@ int blit(vkgl_target *image, const int rect[4], const float tint[4]) {
     return drawInto(&call, true);
 }
 
+int copyTexture(vkgl_target *image, uint32_t texture, const float place[4]) {
+    Context *ctx = g_context;
+    if (!ctx || !contains(ctx->directTargets, image)) return fail("copy_texture: not a target");
+    if (!place) return fail("copy_texture: nowhere to read the texture at");
+    vkgl_program *program = blitProgram();
+    if (!program) return 0;
+    if (!targetBegin(image, 0, 0)) return 0;
+    /* No tint, then where the texture is read. */
+    const float constants[8] = {1, 1, 1, 1, place[0], place[1], place[2], place[3]};
+    vkgl_binding bindings[2]{};
+    bindings[0].resource = 0;
+    bindings[0].texture = texture;
+    bindings[1].resource = 1;
+    bindings[1].data = constants;
+    bindings[1].size = sizeof(constants);
+    vkgl_draw_call call{};
+    call.program = program;
+    call.bindings = bindings;
+    call.binding_count = 2;
+    call.count = 3;
+    call.instances = 1;
+    call.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    call.area = VKGL_AREA_TARGET;
+    /* Nothing is blended: every pixel of the target is written. */
+    const int done = drawInto(&call, true);
+    targetEnd(image);
+    return done;
+}
+
 int assemble(const char *text, size_t length, uint32_t **words, size_t *wordCount) {
     Context *ctx = g_context;
     if (!ctx) return fail("Vulkan is not initialized");
@@ -1405,6 +1434,7 @@ const vkgl_direct_api kApi = {
     currentRect,
     currentViewport,
     blit,
+    copyTexture,
     assemble,
     releaseWords,
 };

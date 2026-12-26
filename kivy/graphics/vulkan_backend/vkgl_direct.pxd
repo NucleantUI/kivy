@@ -123,6 +123,8 @@ cdef extern from "kivy_vkgl_direct.h" nogil:
         int (*current_rect)(int *out)
         void (*current_viewport)(int *out)
         int (*blit)(vkgl_target *target, const int *rect, const float *tint)
+        int (*copy_texture)(
+            vkgl_target *target, uint32_t texture, const float *place)
         int (*assemble)(
             const char *text, size_t length, uint32_t **words,
             size_t *word_count)

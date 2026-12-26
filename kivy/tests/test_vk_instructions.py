@@ -465,20 +465,84 @@ def test_textures_are_given_by_name() -> None:
     assert at(fbo, 56, 8) == GREEN
 
 
-def test_a_texture_is_sampled_as_it_is_stored() -> None:
+def test_a_texture_of_kivys_is_handed_over_as_the_picture_kivy_draws(
+        ) -> None:
     fbo = make_fbo(64, 16)
     rows = Texture.create(size=(1, 2), colorfmt='rgba')
     rows.mag_filter = rows.min_filter = 'nearest'
     rows.blit_buffer(
         bytes(RED) + bytes(BLUE), colorfmt='rgba', bufferfmt='ubyte')
+    shader = VkShader(spirv('texture'), textures={'a': rows, 'b': rows})
     with fbo:
-        context = VkRenderContext(
-            spirv('texture'), textures={'a': rows, 'b': rows})
+        context = VkRenderContext(shader=shader)
     with context:
         VkDraw()
-    # Its first row is at uv.y = 0, the top.
+    # Kivy takes the first row of a buffer for the bottom of the picture,
+    # and uv.y = 0 is the top of it.
+    assert at(fbo, 8, 12) == BLUE
+    assert at(fbo, 8, 3) == RED
+
+    # Kivy told that the first row is the top one, as it is in a picture
+    # it loads.
+    rows.flip_vertical()
+    shader.update()
     assert at(fbo, 8, 12) == RED
     assert at(fbo, 8, 3) == BLUE
+
+
+def test_a_region_of_a_texture_is_handed_over_alone() -> None:
+    fbo = make_fbo(64, 16)
+    whole = Texture.create(size=(2, 2), colorfmt='rgba')
+    whole.blit_buffer(
+        bytes(RED) + bytes(GREEN) + bytes(BLUE) + bytes(BLACK),
+        colorfmt='rgba', bufferfmt='ubyte')
+    # Counted from the bottom left, as Kivy does: green is at (1, 0) and
+    # blue at (0, 1).
+    with fbo:
+        context = VkRenderContext(spirv('texture'), textures={
+            'a': whole.get_region(1, 0, 1, 1),
+            'b': whole.get_region(0, 1, 1, 1)})
+    with context:
+        VkDraw()
+    assert at(fbo, 8, 8) == GREEN
+    assert at(fbo, 56, 8) == BLUE
+
+
+def test_a_texture_kivy_drew_into_is_handed_over_upright() -> None:
+    picture = make_fbo(64, 64)
+    red_and_green(picture)
+    with picture:
+        Color(0, 0, 1, 1)
+        corner = Rectangle(pos=(0, 48), size=(0, 0))
+    picture.draw()
+    shader = VkShader(spirv('texture'), textures={
+        'a': picture.texture, 'b': picture.texture})
+    fbo = make_fbo(64, 64)
+    with fbo:
+        context = VkRenderContext(shader=shader)
+    with context:
+        VkDraw()
+    # Red at the bottom left and green at the top right, as Kivy drew them.
+    assert at(fbo, 8, 8) == RED
+    assert at(fbo, 56, 56) == GREEN
+    assert at(fbo, 8, 56) == BLACK
+    assert at(fbo, 56, 8) == BLACK
+
+    # What the texture holds changes, and the shader is told so.
+    corner.size = (16, 16)
+    picture.draw()
+    shader.update()
+    assert at(fbo, 8, 56) == BLUE
+    assert at(fbo, 8, 8) == RED
+
+
+def test_what_is_not_a_texture_is_an_error() -> None:
+    shader = VkShader(spirv('texture'))
+    with pytest.raises(TypeError):
+        shader.set_texture('a', object())
+    with pytest.raises(TypeError):
+        shader.set_texture('a', [VkImage(1, 1), 'b'])
+    assert shader.textures == {}
 
 
 def test_a_compute_shader_does_not_draw() -> None:
@@ -850,6 +914,38 @@ def test_a_graphics_post_shader_makes_the_image_from_the_content() -> None:
     assert image_at(canvas.image, 56, 8) == RED
     canvas.clear_post_shaders()
     assert at(fbo, 8, 8) == RED
+
+
+def test_a_post_shader_takes_its_input_and_textures_where_it_is_added(
+        ) -> None:
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    blue = VkImage(4, 4)
+    blue.clear((0, 0, 1, 1))
+    # The picture of the canvas goes to the sampler left without a texture:
+    # the left half is the canvas, the right half the texture.
+    shader = canvas.add_post_shader(spirv('texture'), textures={'b': blue})
+    assert shader.textures == {'uTex_b': blue}
+    assert at(fbo, 8, 8) == RED
+    assert at(fbo, 8, 56) == BLACK
+    assert at(fbo, 56, 56) == BLUE
+    assert at(fbo, 56, 8) == BLUE
+
+    canvas.clear_post_shaders()
+    tint = Tint()
+    shader = canvas.add_post_shader(
+        spirv('tint'), input=tint, animated=True)
+    assert shader.input is tint
+    assert shader.animated
+    assert at(fbo, 8, 8) == BLUE
+
+    # A shader that is made already has them set on itself.
+    with pytest.raises(ValueError):
+        canvas.add_post_shader(shader, textures={'b': blue})
+    with pytest.raises(ValueError):
+        canvas.add_post_shader(shader, input=Tint())
 
 
 def test_post_shaders_run_in_the_order_they_were_added() -> None:

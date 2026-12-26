@@ -270,6 +270,18 @@ cdef _Given _given(value, dict resource):
     return given
 
 
+cdef class _Upright:
+    # A texture of Kivy's as the picture it is, its top row first and all
+    # of it: a copy, for a texture that is stored the other way round or is
+    # a region of a larger one. Made again when the shader is told that
+    # what it is given changed, and once in every frame the shader draws
+    # in, for a texture that is drawn into.
+    cdef VkImage image
+    cdef Texture texture
+    cdef long frame
+    cdef bint fresh
+
+
 cdef int _check_texture(source) except -1:
     if source is not None and \
             not isinstance(source, (VkImage, VkCanvas, Texture)):
@@ -439,6 +451,7 @@ cdef class VkShader:
         self._data = [None] * count
         self._host_buffers = [None] * count
         self._samplers = [None] * count
+        self._copies = [None] * count
 
         for index in range(count):
             resource = _api.program_resource(self._program, index)
@@ -580,7 +593,15 @@ cdef class VkShader:
         cdef int wants = 0
         cdef HostMember *member
         cdef _Given given
+        cdef _Upright copy
         for index in range(self._resource_count):
+            if self._kinds[index] == _SLOT_SAMPLER:
+                # What a texture holds may be what changed.
+                if self._copies[index] is not None:
+                    for copy in self._copies[index]:
+                        if copy is not None:
+                            copy.fresh = False
+                continue
             if self._kinds[index] != _SLOT_BLOCK:
                 continue
             data = self._host_buffers[index]
@@ -694,6 +715,7 @@ cdef class VkShader:
         else:
             _check_texture(texture)
         self._samplers[index] = texture
+        self._copies[index] = None
         self._plan()
         self._changed()
 
@@ -755,6 +777,41 @@ cdef class VkShader:
                         if member.row_major else source[vector * 4 + item]
                 memcpy(base + vector * member.stride, part,
                        member.width * sizeof(float))
+
+    cdef VkImage _upright(self, int index, int element, Texture texture):
+        # The image a sampler is given for a texture that cannot be handed
+        # over as it is stored.
+        cdef list copies = self._copies[index]
+        cdef _Upright copy
+        cdef float place[4]
+        cdef long frame = Clock.frames
+        if copies is None:
+            copies = [None] * max(self._counts[index], 1)
+            self._copies[index] = copies
+        copy = copies[element]
+        if copy is None:
+            copy = _Upright.__new__(_Upright)
+            copies[element] = copy
+        if copy.image is None or copy.texture is not texture or \
+                copy.image._width != max(texture._width, 1) or \
+                copy.image._height != max(texture._height, 1):
+            copy.image = VkImage(
+                max(texture._width, 1), max(texture._height, 1))
+            copy.texture = texture
+            copy.fresh = False
+        if not copy.fresh or copy.frame != frame:
+            # Kivy draws the texture with (uvx, uvy) at the bottom left of
+            # the picture and (uvx + uvw, uvy + uvh) at its top right.
+            place[0] = texture._uvw
+            place[1] = -texture._uvh
+            place[2] = texture._uvx
+            place[3] = texture._uvy + texture._uvh
+            if not _api.copy_texture(
+                    copy.image._target, texture._id, place):
+                raise RuntimeError('VkShader: ' + _error())
+            copy.frame = frame
+            copy.fresh = True
+        return copy.image
 
     cdef int fill(
             self, const int *px, VkImage content, VkImage output) except -1:
@@ -823,7 +880,14 @@ cdef class VkShader:
                                     0 in context.bind_texture:
                                 context.set_texture(
                                     0, context.bind_texture[0])
-                        binding.texture = texture._id
+                        if texture._uvx == 0. and texture._uvy == 1. and \
+                                texture._uvw == 1. and texture._uvh == -1.:
+                            # Stored as the picture it is: its top row
+                            # first, and all of it.
+                            binding.texture = texture._id
+                        else:
+                            binding.target = self._upright(
+                                index, element, texture)._target
                     count += 1
             elif kind == _SLOT_STORAGE_IMAGE:
                 if output is None:
@@ -987,9 +1051,20 @@ cdef class VkCanvas(Canvas):
 
     def add_post_shader(
             self, shader: VkShader | ShaderSource, vertices: int = 6,
-            instances: int = 1) -> VkShader:
+            instances: int = 1, *,
+            input: ShaderInput | BytesLike | None = None,
+            textures: Mapping[str, TextureGiven] | None = None,
+            animated: bool = False,
+            input_block: str | int | None = None) -> VkShader:
         if not isinstance(shader, VkShader):
-            shader = VkShader(shader)
+            shader = VkShader(
+                shader, input=input, textures=textures, animated=animated,
+                input_block=input_block)
+        elif input is not None or textures is not None or animated or \
+                input_block is not None:
+            raise ValueError(
+                'VkCanvas: input, textures, animated and input_block make '
+                'a shader of SPIR-V; a VkShader has them set on itself')
         self._post.append((shader, int(vertices), int(instances)))
         (<VkShader>shader)._users.add(self)
         self._touch()
