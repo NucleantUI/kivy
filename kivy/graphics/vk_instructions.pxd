@@ -84,6 +84,7 @@ cdef class VkShader:
     cdef HostMember *_members
     cdef int _member_count
     cdef int _wants
+    cdef bint _stale
     cdef object _input
     cdef object _input_given
     cdef int _input_index
@@ -103,6 +104,7 @@ cdef class VkShader:
     cdef int _find(self, name, tuple kinds) except -2
     cdef int _plan(self) except -1
     cdef void _changed(self)
+    cdef int _repack(self) except -1
     cdef void _write_host(self, const HostValues *host) noexcept
     cdef VkImage _upright(self, int index, int element, Texture texture)
     cdef int fill(

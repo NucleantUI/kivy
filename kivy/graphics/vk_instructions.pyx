@@ -24,6 +24,7 @@ from weakref import WeakSet, ref
 
 from kivy.base import EventLoop
 from kivy.clock import Clock
+from kivy.event import EventDispatcher
 from kivy.resources import resource_find
 
 from kivy.graphics import scissor_instructions as _scissor
@@ -438,19 +439,107 @@ cdef ShaderBuffer _buffer_for(dict resource):
     return buffer
 
 
+cdef tuple _HOLDERS = (EventDispatcher, list, tuple, dict)
+
+
+cdef int _packers(value, list found, set seen) except -1:
+    # The EventDispatchers that pack, in `value`: itself, and what its
+    # properties hold, alone or in a list, a tuple or a dict, all the way
+    # down. Their properties are what the bytes are packed from.
+    if isinstance(value, EventDispatcher):
+        if id(value) in seen or not callable(getattr(value, 'pack', None)):
+            return 0
+        seen.add(id(value))
+        found.append(value)
+        for name in value.properties():
+            held = getattr(value, name)
+            if isinstance(held, _HOLDERS):
+                _packers(held, found, seen)
+        return 0
+    for held in (value.values() if isinstance(value, dict) else value):
+        if isinstance(held, _HOLDERS):
+            _packers(held, found, seen)
+    return 0
+
+
+cdef class _Watch:
+    # What the properties of an input are bound to, for an input that is an
+    # EventDispatcher: when one changes, the shader is to pack the input
+    # again, which it does once, at its next draw, however many changed.
+    #
+    # The properties hold this, and this holds the shader and what the
+    # shader keeps of the input weakly: an input keeps no shader alive.
+    # When the shader lets go of what it keeps, for another input or
+    # because the shader goes, the properties are unbound. That is asked
+    # of the weak reference and not done in a __dealloc__, where an input
+    # that goes at the same time may be taken apart already.
+    cdef object shader
+    cdef object given
+    cdef bint stale
+    cdef list watched
+    cdef list bound
+
+    def __call__(self, *largs: object) -> None:
+        cdef VkShader shader = self.shader()
+        if shader is not None and not self.stale:
+            self.stale = True
+            shader._stale = True
+            shader._changed()
+
+    def gone(self, reference: object) -> None:
+        self.release()
+        self.given = None
+
+    cdef int watch(self, value) except -1:
+        # Binds to every property of the input and of what packs in it,
+        # unless those are the ones bound already: a list that has another
+        # element since is why this is asked before every pack.
+        cdef list found = []
+        cdef Py_ssize_t index
+        _packers(value, found, set())
+        if self.watched is not None and len(found) == len(self.watched):
+            for index in range(len(found)):
+                if found[index] is not self.watched[index]:
+                    break
+            else:
+                return 0
+        self.release()
+        self.watched = found
+        self.bound = []
+        for dispatcher in found:
+            for prop in dispatcher.properties().values():
+                self.bound.append(
+                    (dispatcher, prop, prop.fbind(dispatcher, self, 0)))
+        return 0
+
+    cdef int release(self) except -1:
+        cdef list bound = self.bound
+        self.bound = None
+        self.watched = None
+        if bound is not None:
+            for dispatcher, prop, uid in bound:
+                prop.unbind_uid(dispatcher, uid)
+        return 0
+
+
 cdef class _Given:
     # What a block was given, and the bytes it is bound to at a draw. Read
-    # when it is given and at VkShader.update(), never at a draw.
+    # when it is given, at VkShader.update() and, for an object with
+    # properties, before the draw that follows a change of one.
     cdef object value
     cdef dict resource
     cdef int mode
     cdef ShaderBuffer buffer
     cdef object data
+    cdef _Watch watch
+    cdef object __weakref__
 
     cdef int load(self) except -1:
         cdef dict resource = self.resource
         cdef ShaderBuffer buffer
         if self.mode == _GIVEN_PACKS:
+            if self.watch is not None:
+                self.watch.watch(self.value)
             # Into a buffer that is kept, from its start: of the size the
             # object says, or, when it leaves that to the shader, as long
             # as the block is declared and longer by what the object
@@ -474,6 +563,8 @@ cdef class _Given:
             buffer._position = 0
             self.value.pack(buffer)
             self.data = buffer
+            if self.watch is not None:
+                self.watch.stale = False
         elif self.mode == _GIVEN_COPIED:
             self.data = bytes(memoryview(self.value))
         if resource['kind'] != 'storage_block' and \
@@ -484,7 +575,7 @@ cdef class _Given:
         return 0
 
 
-cdef _Given _given(value, dict resource):
+cdef _Given _given(value, dict resource, VkShader shader):
     cdef _Given given = _Given.__new__(_Given)
     given.value = value
     given.resource = resource
@@ -494,6 +585,10 @@ cdef _Given _given(value, dict resource):
         given.data = value
     elif isinstance(value, ShaderInput):
         given.mode = _GIVEN_PACKS
+        if isinstance(value, EventDispatcher):
+            given.watch = _Watch.__new__(_Watch)
+            given.watch.shader = ref(shader)
+            given.watch.given = ref(given, given.watch.gone)
     else:
         try:
             memoryview(value)
@@ -587,6 +682,7 @@ cdef class VkShader:
         self._resource_count = 0
         self._member_count = 0
         self._wants = 0
+        self._stale = False
         self._input_index = -1
         self._content_index = -1
         self._content_slot = -1
@@ -900,7 +996,8 @@ cdef class VkShader:
                 raise ValueError(
                     'VkShader: the shader has no block for an input (or '
                     'more than one: name it with input_block)')
-            given = _given(value, self._resources[self._input_index])
+            given = _given(
+                value, self._resources[self._input_index], self)
         self._input = value
         self._input_given = given
         self._plan()
@@ -921,7 +1018,7 @@ cdef class VkShader:
             if index < 0:
                 raise ValueError(
                     'VkShader: the input has to have a block to go into')
-            given = _given(self._input, self._resources[index])
+            given = _given(self._input, self._resources[index], self)
         self._input_index = index
         self._input_given = given
         self._plan()
@@ -963,7 +1060,8 @@ cdef class VkShader:
         if data is None:
             self._blocks.pop(index, None)
         else:
-            self._blocks[index] = _given(data, self._resources[index])
+            self._blocks[index] = _given(
+                data, self._resources[index], self)
         self._plan()
         self._changed()
 
@@ -975,8 +1073,24 @@ cdef class VkShader:
         if self._blocks:
             for given in self._blocks.values():
                 given.load()
+        self._stale = False
         self._plan()
         self._changed()
+
+    cdef int _repack(self) except -1:
+        # What has a property that changed since it was packed packs again,
+        # into the buffer it has. Left to be done when that fails.
+        cdef _Given given
+        if self._input_given is not None:
+            given = self._input_given
+            if given.watch is not None and given.watch.stale:
+                given.load()
+        if self._blocks:
+            for given in self._blocks.values():
+                if given.watch is not None and given.watch.stale:
+                    given.load()
+        self._stale = False
+        return 0
 
     cdef void _write_host(self, const HostValues *host) noexcept:
         # The host's values into the blocks that take them: straight into
@@ -1057,7 +1171,8 @@ cdef class VkShader:
         # self._bindings: the bytes of the blocks, the textures, and what
         # the canvas lends (`content` to sample, `output` to write). Returns
         # how many there are. Nothing is made here: the bytes are the ones
-        # kept since they were given.
+        # kept since they were given, packed again first when a property
+        # of what they were packed from changed.
         cdef HostValues host
         cdef int count = 0
         cdef int index, element, kind
@@ -1065,6 +1180,8 @@ cdef class VkShader:
         cdef Texture texture
         cdef RenderContext context
         cdef object data, given, source
+        if self._stale:
+            self._repack()
         if self._wants:
             _host_values(self._wants, px, &host)
             self._write_host(&host)

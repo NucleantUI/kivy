@@ -17,12 +17,15 @@ from __future__ import annotations
 
 from array import array
 from functools import lru_cache
+import gc
 import os
 import struct
 from typing import TYPE_CHECKING, ClassVar
+from weakref import ref
 
 import pytest
 
+from kivy.event import EventDispatcher
 from kivy.graphics import (
     Callback, ClearBuffers, ClearColor, Color, Fbo, PopMatrix, PushMatrix,
     Rectangle, ScissorPop, ScissorPush, StencilPop, StencilPush,
@@ -31,6 +34,7 @@ from kivy.graphics.texture import Texture
 from kivy.graphics.vk_instructions import (
     ShaderBuffer, ShaderInput, VkCanvas, VkDraw, VkImage,
     VkInstructionGroup, VkMesh, VkRenderContext, VkShader, spirv_assemble)
+from kivy.properties import ListProperty, NumericProperty
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -229,6 +233,75 @@ class Lights(ShaderInput):
         self.buffer = buffer
         for light in self.lights:
             light.pack(buffer)
+
+
+class Shade(EventDispatcher, ShaderInput):
+    # The input of tint.spvasm with its values in properties of Kivy's:
+    # the shader binds to them, and nobody tells it of a change.
+
+    PACKED: ClassVar[struct.Struct] = struct.Struct('<4f f')
+
+    color: ListProperty = ListProperty([1., 1., 1., 1.])
+    amount: NumericProperty = NumericProperty(1.)
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.packs: int = 0
+
+    def packed_size(self) -> int:
+        return self.PACKED.size
+
+    def pack(self, buffer: ShaderBuffer) -> None:
+        self.packs += 1
+        buffer.pack(self.PACKED, *self.color, self.amount)
+
+
+class Lamp(EventDispatcher):
+    # A Light with properties: a value inside an input that says itself
+    # when it changed.
+
+    PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f 4f')
+
+    x: NumericProperty = NumericProperty(0.)
+    power: NumericProperty = NumericProperty(1.)
+    colour: ListProperty = ListProperty([1., 1., 1., 1.])
+
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.pack(self.PACKED, self.x, 0., 0., self.power, *self.colour)
+
+
+class Lamps(EventDispatcher):
+    # The input of lights.spvasm, its list a property too. Not a subclass
+    # of ShaderInput: an EventDispatcher with the two functions.
+
+    lamps: ListProperty = ListProperty()
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.packs: int = 0
+
+    def packed_size(self) -> None:
+        return None
+
+    def pack(self, buffer: ShaderBuffer) -> None:
+        self.packs += 1
+        for lamp in self.lamps:
+            lamp.pack(buffer)
+
+
+class Push(EventDispatcher):
+    # The push constants of fragment.spvasm: time: float, 4 bytes the
+    # shader skips, resolution: vec2, mouse: vec2.
+
+    PACKED: ClassVar[struct.Struct] = struct.Struct('<f 4x 2f 2f')
+
+    height: NumericProperty = NumericProperty(0.)
+
+    def packed_size(self) -> int:
+        return self.PACKED.size
+
+    def pack(self, buffer: ShaderBuffer) -> None:
+        buffer.pack(self.PACKED, 0., 0., self.height, 0., 0.)
 
 
 class Appends(ShaderInput):
@@ -1372,6 +1445,125 @@ def test_an_input_that_cannot_say_its_size_packs_what_it_has() -> None:
     assert len(stream.buffers) == 3
     assert len(stream.buffers[0]) == 16
     assert stream.capacities[0] == stream.capacities[1]
+
+
+def test_an_input_with_properties_packs_again_by_itself() -> None:
+    shade = Shade(color=[1., 1., .5, 1.])
+    assert isinstance(shade, ShaderInput)
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    shader = canvas.add_post_shader(spirv('tint'), input=shade)
+    assert near(at(fbo, 8, 8), (0, 0, 128, 255))
+    assert shade.packs == 1
+
+    # A property is set, and that is all there is to do. It is packed at
+    # the draw that follows, not where it is set.
+    shade.amount = 0.
+    assert shade.packs == 1
+    assert at(fbo, 8, 8) == RED
+    assert shade.packs == 2
+
+    # However many changed, a list changed in place among them: one pack.
+    shade.amount = 1.
+    shade.color[2] = 1.
+    shade.color[0] = .5
+    assert shade.packs == 2
+    assert at(fbo, 8, 8) == BLUE
+    assert shade.packs == 3
+
+    # Nothing changed: nothing is packed.
+    fbo.ask_update()
+    canvas.ask_update()
+    assert at(fbo, 8, 8) == BLUE
+    assert shade.packs == 3
+
+    # update() still packs there and then, and leaves the draw nothing to
+    # pack.
+    shade.amount = 0.
+    shader.update()
+    assert shade.packs == 4
+    assert at(fbo, 8, 8) == RED
+    assert shade.packs == 4
+
+
+def test_what_packs_inside_an_input_with_properties_is_followed() -> None:
+    left = Lamp(x=.25, power=.5, colour=[1., 0., 0., 1.])
+    right = Lamp(x=.75, colour=[0., 0., 1., 1.])
+    lamps = Lamps(lamps=[left, right])
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    canvas.add_post_shader(spirv('lights'), input=lamps)
+    assert near(at(fbo, 8, 8), (128, 0, 0, 255))
+    assert near(at(fbo, 56, 8), (0, 0, 255, 255))
+    assert lamps.packs == 1
+
+    # A property of a lamp in the list.
+    left.power = 1.
+    assert near(at(fbo, 8, 8), (255, 0, 0, 255))
+    assert lamps.packs == 2
+
+    # A lamp put into the list, and then a property of that one.
+    extra = Lamp(x=.25, power=.5, colour=[0., 1., 0., 1.])
+    lamps.lamps.append(extra)
+    assert near(at(fbo, 8, 8), (255, 128, 0, 255))
+    extra.colour[2] = 1.
+    assert near(at(fbo, 8, 8), (255, 128, 128, 255))
+    assert lamps.packs == 4
+
+    # One taken out is let go of: what it does is nothing to the shader.
+    lamps.lamps.remove(left)
+    assert near(at(fbo, 8, 8), (0, 128, 128, 255))
+    assert lamps.packs == 5
+    assert not left.get_property_observers('power')
+    left.power = .25
+    assert near(at(fbo, 8, 8), (0, 128, 128, 255))
+    assert lamps.packs == 5
+
+
+def test_a_block_with_properties_packs_again_by_itself() -> None:
+    fbo = make_fbo(64, 32)
+    with fbo:
+        context = VkRenderContext(spirv('fragment'))
+    with context:
+        VkDraw()
+    # Blue is the height: the one the host writes, until the block is
+    # given an object.
+    assert near(at(fbo, 1, 30), (6, 12, 32, 255))
+    push = Push(height=64.)
+    context.shader.set_block('Push', push)
+    assert near(at(fbo, 1, 30), (6, 12, 64, 255))
+    push.height = 128.
+    assert near(at(fbo, 1, 30), (6, 12, 128, 255))
+
+
+def test_an_input_keeps_no_shader_and_a_shader_takes_its_bindings_along(
+) -> None:
+    shade = Shade()
+    assert not shade.get_property_observers('amount')
+    shader = VkShader(spirv('tint'), input=shade)
+    assert len(shade.get_property_observers('amount')) == 1
+    assert len(shade.get_property_observers('color')) == 1
+
+    # Every shader the object is given to binds for itself, and lets go
+    # when it is given something else.
+    other = VkShader(spirv('tint'), input=shade)
+    assert len(shade.get_property_observers('amount')) == 2
+    other.input = Tint()
+    assert len(shade.get_property_observers('amount')) == 1
+
+    # The object does not keep the shader, and the shader that goes
+    # leaves nothing bound.
+    gone = ref(shader)
+    del shader
+    gc.collect()
+    assert gone() is None
+    assert not shade.get_property_observers('amount')
+    assert not shade.get_property_observers('color')
+    shade.amount = .5
 
 
 def test_bytes_are_an_input_too() -> None:

@@ -10,21 +10,23 @@ canvas can run shaders over what was drawn into it::
     import struct
     from typing import ClassVar
 
+    from kivy.event import EventDispatcher
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.vk_instructions import (
         ShaderBuffer, ShaderInput, VkCanvas, VkShader)
+    from kivy.properties import NumericProperty
     from kivy.uix.widget import Widget
 
 
-    class Ripple(ShaderInput):
+    class Ripple(EventDispatcher, ShaderInput):
         # The class the shader was written for, `strength: float` and
         # `speed: float`: its format says so, and the buffer the shader
-        # keeps for it packs the values with that format.
+        # keeps for it packs the values with that format. The values are
+        # properties, so the shader packs them again when one is set.
         PACKED: ClassVar[struct.Struct] = struct.Struct('<f f')
 
-        def __init__(self, strength: float, speed: float) -> None:
-            self.strength: float = strength
-            self.speed: float = speed
+        strength: NumericProperty = NumericProperty(.5)
+        speed: NumericProperty = NumericProperty(2.)
 
         def packed_size(self) -> int:
             return self.PACKED.size
@@ -40,13 +42,12 @@ canvas can run shaders over what was drawn into it::
             with self.canvas:
                 Color(1, 0, 0, 1)
                 Rectangle(size=(200, 200))
-            self.look: Ripple = Ripple(.5, 2.)
+            self.look: Ripple = Ripple(strength=.5, speed=2.)
             self.ripple: VkShader = self.canvas.add_post_shader(
                 VkShader('ripple.spv', input=self.look, animated=True))
 
         def stir(self, strength: float) -> None:
             self.look.strength = strength
-            self.ripple.update()
 
         def calm(self) -> None:
             self.canvas.remove_post_shader(self.ripple)
@@ -371,9 +372,45 @@ class ShaderInput(Protocol):
 
     The shader keeps one buffer for the object and hands that same buffer
     to :meth:`pack` every time, so nothing is made for a value or for a
-    draw. The object packs when it is given to the shader and when
-    :meth:`VkShader.update` is called; a draw takes the bytes that are in
-    the buffer.
+    draw. The object packs when it is given to the shader, and a draw
+    takes the bytes that are in the buffer.
+
+    An object that is changed afterwards has to pack again. One that is
+    an :class:`~kivy.event.EventDispatcher` with its values in properties
+    does that by itself: the shader binds to its properties, and packs
+    the object before the draw that follows a change, once however many
+    of them changed::
+
+        class Glow(EventDispatcher, ShaderInput):
+            # The shader's class: tint: float3, blend: float.
+            PACKED: ClassVar[struct.Struct] = struct.Struct('<3f f')
+
+            tint: ListProperty = ListProperty([1., 1., 1.])
+            blend: NumericProperty = NumericProperty(1.)
+
+            def packed_size(self) -> int:
+                return self.PACKED.size
+
+            def pack(self, buffer: ShaderBuffer) -> None:
+                buffer.pack(self.PACKED, *self.tint, self.blend)
+
+
+        glow = Glow(blend=.25)
+        shader = VkShader('glow.spv', input=glow)
+        glow.blend = .5     # in the next frame
+        glow.tint[0] = 0.   # a list changed in place too
+
+    That reaches into the object. What a property holds that is such an
+    object itself, an ``EventDispatcher`` with a ``pack``, is bound the
+    same way, alone or in a list, a tuple or a dict: with the lights in
+    a ``ListProperty``, setting a property of one light packs the input
+    again, and so does a light put into the list or taken out of it. The
+    bindings go when the shader is given another input and when the
+    shader goes, and they do not keep the shader alive.
+
+    Only a property says that it changed. After changing a plain
+    attribute, or an object that is no ``EventDispatcher``,
+    :meth:`VkShader.update` says it.
 
     Having the two functions is enough: the class need not be a subclass.
     '''
@@ -519,7 +556,8 @@ class VkShader:
         '''What the input block is given:
 
         * a :class:`ShaderInput`, which packs itself into a buffer the
-          shader keeps for it, now and at every :meth:`update`;
+          shader keeps for it: now, at every :meth:`update` and, when its
+          values are properties, by itself after one of them changed;
         * ``bytes``, a ``bytearray`` or a :class:`ShaderBuffer`, bound as
           they are: what is written into them afterwards is what is drawn
           with, once :meth:`update` has said so;
@@ -594,11 +632,12 @@ class VkShader:
         itself again, into the buffer it had, what was copied is copied
         again, and the canvases using the shader are drawn again.
 
-        Needed after changing the input object itself, or the bytes of a
-        buffer that was given: setting :attr:`input`, a texture or a
-        block does it. Also after what a texture holds has changed, for
-        the shader to draw with it now. What :meth:`ShaderInput.pack`
-        raises is raised here.'''
+        Needed after changing an input object whose values are not
+        properties (one with properties packs again by itself, see
+        :class:`ShaderInput`), or the bytes of a buffer that was given:
+        setting :attr:`input`, a texture or a block does it. Also after
+        what a texture holds has changed, for the shader to draw with it
+        now. What :meth:`ShaderInput.pack` raises is raised here.'''
 
 
 class VkInstruction(Instruction):
