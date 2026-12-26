@@ -5,6 +5,7 @@ from kivy.graphics.texture cimport Texture
 from kivy.graphics.vulkan_backend.vkgl_direct cimport (
     vkgl_program, vkgl_target, vkgl_binding, vkgl_attribute)
 
+cdef class ShaderBuffer
 cdef class VkImage
 cdef class VkShader
 cdef class VkCanvas
@@ -44,6 +45,19 @@ cdef struct CanvasKey:
     double projection[16]
     double modelview[16]
     double opacity
+
+
+cdef class ShaderBuffer:
+    cdef char *_data
+    cdef Py_ssize_t _size
+    cdef Py_ssize_t _capacity
+    cdef int _exports
+    cdef bint _locked
+    cdef dict _resource
+    cdef object _layout
+
+    cdef int _reserve(self, Py_ssize_t capacity) except -1
+    cdef int _resize(self, Py_ssize_t size) except -1
 
 
 cdef class VkImage:

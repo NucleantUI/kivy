@@ -29,8 +29,8 @@ from kivy.graphics import (
     StencilUnUse, StencilUse, Translate)
 from kivy.graphics.texture import Texture
 from kivy.graphics.vk_instructions import (
-    ShaderInput, VkCanvas, VkDraw, VkImage, VkInstructionGroup, VkMesh,
-    VkRenderContext, VkShader, spirv_assemble)
+    ShaderBuffer, ShaderInput, VkCanvas, VkDraw, VkImage,
+    VkInstructionGroup, VkMesh, VkRenderContext, VkShader, spirv_assemble)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -116,13 +116,13 @@ class Tint:
             self, color: Rgba = (1., 1., 1., 1.), amount: float = 1.) -> None:
         self.color: Rgba = color
         self.amount: float = amount
-        self.buffers: list[bytearray] = []
+        self.buffers: list[ShaderBuffer] = []
         self.lengths: list[int] = []
 
     def packed_size(self) -> int:
         return self.LAYOUT.size
 
-    def pack(self, into: bytearray) -> None:
+    def pack(self, into: ShaderBuffer) -> None:
         # What it was handed is kept, for the tests to look at.
         self.buffers.append(into)
         self.lengths.append(len(into))
@@ -145,38 +145,67 @@ class Floats(ShaderInput):
     def packed_size(self) -> int:
         return self.layout.size
 
-    def pack(self, into: bytearray) -> None:
+    def pack(self, into: ShaderBuffer) -> None:
         self.layout.pack_into(into, 0, *self.values)
 
 
 class Stream(ShaderInput):
-    # The same list of floats from an object that cannot say how long it is
-    # before it packs: it sets the length of the buffer itself.
+    # The same list of floats from an object that leaves its size to the
+    # buffer: as many elements as it has, each as long as the shader says.
 
     def __init__(self, *values: float) -> None:
         self.values: list[float] = list(values)
-        self.buffers: list[bytearray] = []
+        self.buffers: list[ShaderBuffer] = []
+        self.capacities: list[int] = []
 
     def packed_size(self) -> None:
         return None
 
-    def pack(self, into: bytearray) -> None:
+    def pack(self, into: ShaderBuffer) -> None:
         self.buffers.append(into)
-        size = 4 * len(self.values)
-        if len(into) != size:
-            into[:] = bytes(size)
-        struct.pack_into(
-            '<{}f'.format(len(self.values)), into, 0, *self.values)
+        into.resize(into.block_size + len(self.values) * into.stride)
+        self.capacities.append(into.capacity)
+        for index, value in enumerate(self.values):
+            struct.pack_into(
+                '<f', into, into.block_size + index * into.stride, value)
+
+
+class Laid(ShaderInput):
+    # The input of tint.spvasm again, packed with the layout the buffer
+    # read out of the shader: no format of its own.
+
+    def __init__(self, color: Rgba, amount: float) -> None:
+        self.color: Rgba = color
+        self.amount: float = amount
+        self.buffer: ShaderBuffer | None = None
+
+    def packed_size(self) -> None:
+        return None
+
+    def pack(self, into: ShaderBuffer) -> None:
+        self.buffer = into
+        red, green, blue, alpha = self.color
+        into.layout.pack_into(into, 0, red, green, blue, alpha, self.amount)
 
 
 class Appends(ShaderInput):
-    # What an input must not do: say a size, then add to the buffer.
+    # What an input cannot do: add to the buffer.
 
     def packed_size(self) -> int:
         return 20
 
-    def pack(self, into: bytearray) -> None:
+    def pack(self, into: ShaderBuffer) -> None:
         into += struct.pack('<4ff', 1., 1., 1., 1., 1.)
+
+
+class Resizes(ShaderInput):
+    # Nor this: say a size, then give the buffer another.
+
+    def packed_size(self) -> int:
+        return 20
+
+    def pack(self, into: ShaderBuffer) -> None:
+        into.resize(24)
 
 
 # SPIR-V
@@ -1028,33 +1057,129 @@ def test_the_input_packs_into_one_buffer_when_given_and_at_update() -> None:
     assert tint.lengths == [20, 20]
 
 
-def test_an_input_that_adds_to_its_buffer_is_an_error() -> None:
-    with pytest.raises(ValueError, match='pack_into'):
+def test_an_input_cannot_make_its_buffer_longer() -> None:
+    with pytest.raises(TypeError):
         VkShader(spirv('tint'), input=Appends())
     shader = VkShader(spirv('tint'))
-    with pytest.raises(ValueError, match='pack_into'):
+    with pytest.raises(TypeError):
         shader.input = Appends()
+    # The size an input gave is the size of its buffer.
+    with pytest.raises(ValueError, match='packed_size'):
+        shader.input = Resizes()
     assert shader.input is None
+
+
+def test_a_buffer_is_bytes_of_a_size_that_is_asked_for() -> None:
+    buffer = ShaderBuffer(8)
+    assert len(buffer) == buffer.size == 8
+    assert bytes(buffer) == bytes(8)
+    struct.pack_into('<2f', buffer, 0, 1., 2.)
+    assert struct.unpack('<2f', buffer) == (1., 2.)
+
+    # Longer: what it held stays, and the rest is zeros.
+    buffer.resize(12)
+    assert struct.unpack('<3f', buffer) == (1., 2., 0.)
+    # Shorter and longer again within the room it has moves nothing.
+    room = buffer.capacity
+    assert room >= 12
+    buffer.resize(4)
+    buffer.resize(12)
+    assert buffer.capacity == room
+    assert struct.unpack('<3f', buffer) == (1., 0., 0.)
+    # Room asked for ahead is there when the size follows.
+    buffer.reserve(256)
+    assert buffer.capacity >= 256
+    room = buffer.capacity
+    buffer.resize(200)
+    assert (len(buffer), buffer.capacity) == (200, room)
+
+    # Not while something holds its bytes.
+    view = memoryview(buffer)
+    with pytest.raises(BufferError):
+        buffer.resize(300)
+    view.release()
+    buffer.resize(300)
+    with pytest.raises(ValueError):
+        buffer.resize(-1)
+
+    # It is no block's buffer: nothing to say about a block.
+    assert (buffer.block_size, buffer.stride, buffer.members) == (0, 0, ())
+    with pytest.raises(ValueError):
+        buffer.layout
+    with pytest.raises(KeyError):
+        buffer.offset_of('value.amount')
+
+
+def test_the_buffer_of_an_input_knows_the_layout_of_its_block() -> None:
+    laid = Laid((1., 1., .5, 1.), 1.)
+    fbo = make_fbo(64, 64)
+    with fbo:
+        canvas = VkCanvas()
+    red_and_green(canvas)
+    shader = canvas.add_post_shader(spirv('tint'), input=laid)
+    # Packed with the buffer's own layout, and drawn as with a format
+    # spelled out.
+    assert near(at(fbo, 8, 8), (0, 0, 128, 255))
+
+    buffer = laid.buffer
+    assert isinstance(buffer, ShaderBuffer)
+    assert (len(buffer), buffer.block_size, buffer.stride) == (20, 20, 0)
+    assert buffer.members == shader.input_block['members']
+    assert buffer.offset_of('value.color') == 0
+    assert buffer.offset_of('value.amount') == 16
+    assert buffer.layout.size == 20
+    assert buffer.layout.unpack(buffer) == (1., 1., .5, 1., 1.)
+
+    # A block that ends with a list: the layout is of what comes before
+    # it, and the stride is of one element.
+    stream = Stream(1., 0., 0.)
+    VkShader(spirv('args'), input=stream)
+    assert (stream.buffers[0].block_size, stream.buffers[0].stride) == (0, 4)
+    assert stream.buffers[0].layout.size == 0
+
+
+def test_a_layout_skips_what_lies_between_the_members() -> None:
+    # mat4, mat4, float: Kivy's values, as the mesh shader takes them.
+    shader = VkShader(spirv('mesh_vert'), spirv('mesh_frag'))
+    scene = [r for r in shader.resources if r['kind'] == 'uniform_block'][0]
+
+    class Scene(ShaderInput):
+        def __init__(self) -> None:
+            self.buffer: ShaderBuffer | None = None
+
+        def packed_size(self) -> None:
+            return None
+
+        def pack(self, into: ShaderBuffer) -> None:
+            self.buffer = into
+
+    held = Scene()
+    shader.set_block(scene['index'], held)
+    assert held.buffer is not None
+    # Two matrices column by column, a float, and the 12 bytes that round
+    # the block up, which the layout skips.
+    assert held.buffer.layout.format == '<4f4f4f4f4f4f4f4f1f12x'
+    assert held.buffer.layout.size == scene['size'] == len(held.buffer)
 
 
 def test_what_cannot_pack_is_not_an_input() -> None:
     class OnlyPacks:
-        def pack(self, into: bytearray) -> None:
-            into[:4] = bytes(4)
+        def pack(self, into: ShaderBuffer) -> None:
+            struct.pack_into('<f', into, 0, 1.)
 
     class WrongSize(ShaderInput):
         def packed_size(self) -> int:
             return 'twenty'    # type: ignore[return-value]
 
-        def pack(self, into: bytearray) -> None:
-            into[:4] = bytes(4)
+        def pack(self, into: ShaderBuffer) -> None:
+            struct.pack_into('<f', into, 0, 1.)
 
     class TooLong(ShaderInput):
         def packed_size(self) -> int:
             return 64
 
-        def pack(self, into: bytearray) -> None:
-            into[:4] = bytes(4)
+        def pack(self, into: ShaderBuffer) -> None:
+            struct.pack_into('<f', into, 0, 1.)
 
     shader = VkShader(spirv('tint'))
     assert not isinstance(OnlyPacks(), ShaderInput)
@@ -1099,10 +1224,12 @@ def test_an_input_that_cannot_say_its_size_sets_the_length_itself() -> None:
     stream.values[:] = (1., 0., 0., 1.)
     shader.update()
     assert at(fbo, 8, 8) == RED
-    # One buffer all along, as the object left it.
+    # One buffer all along, as the object left it, moved only when it had
+    # no room for one more.
     assert all(buffer is stream.buffers[0] for buffer in stream.buffers)
     assert len(stream.buffers) == 3
     assert len(stream.buffers[0]) == 16
+    assert stream.capacities[0] == stream.capacities[1]
 
 
 def test_bytes_are_an_input_too() -> None:
@@ -1125,6 +1252,15 @@ def test_bytes_are_an_input_too() -> None:
     struct.pack_into('<3f', data, 0, 0., 1., 0.)
     shader.update()
     assert at(fbo, 8, 8) == GREEN
+
+    # And so is a buffer made by hand.
+    buffer = ShaderBuffer(12)
+    shader.input = buffer
+    assert shader.input is buffer
+    assert at(fbo, 8, 8) == BLACK
+    struct.pack_into('<3f', buffer, 0, 1., 0., 0.)
+    shader.update()
+    assert at(fbo, 8, 8) == RED
 
 
 def test_a_post_shader_of_a_part_of_the_picture() -> None:

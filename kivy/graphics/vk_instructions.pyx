@@ -3,15 +3,18 @@ include "../include/config.pxi"
 include "opcodes.pxi"
 
 from cpython cimport array as c_array
+from cpython.buffer cimport PyBuffer_FillInfo
 from cpython.bytearray cimport PyByteArray_AS_STRING, PyByteArray_GET_SIZE
 from cpython.bytes cimport (
     PyBytes_AS_STRING, PyBytes_FromStringAndSize, PyBytes_GET_SIZE)
 from cpython.list cimport PyList_GET_ITEM
+from cpython.mem cimport PyMem_Free, PyMem_Realloc
 from libc.math cimport ceil, floor
 from libc.stdint cimport uint32_t
 from libc.stdlib cimport calloc, free, malloc
 from libc.string cimport memcmp, memcpy, memset
 
+import struct
 from array import array
 from collections.abc import Mapping, Sequence
 from os import PathLike, fspath
@@ -36,7 +39,7 @@ from kivy.graphics.vulkan_backend.vulkan_context cimport vulkan_direct_table
 from kivy.graphics.vulkan_backend.vulkan_context import init as _vulkan_init
 
 __all__ = (
-    'ShaderInput', 'VkShader', 'VkImage', 'VkInstruction',
+    'ShaderInput', 'ShaderBuffer', 'VkShader', 'VkImage', 'VkInstruction',
     'VkInstructionGroup', 'VkCanvas', 'VkRenderContext', 'VkDraw', 'VkMesh',
     'spirv_assemble')
 
@@ -112,7 +115,7 @@ cdef list _context_stack = []
 
 SpirvSource = Union[str, PathLike, bytes, bytearray, memoryview]
 ShaderSource = Union[SpirvSource, tuple[SpirvSource, str]]
-BytesLike = Union[bytes, bytearray, memoryview, array]
+BytesLike = Union[bytes, bytearray, memoryview, array, 'ShaderBuffer']
 TextureSource = Union[Texture, 'VkImage', 'VkCanvas']
 TextureGiven = Union[TextureSource, Sequence[Union[TextureSource, None]]]
 Rect = tuple[float, float, float, float]
@@ -164,7 +167,7 @@ class ShaderInput(Protocol):
     def packed_size(self) -> int | None:
         ...
 
-    def pack(self, into: bytearray) -> None:
+    def pack(self, into: ShaderBuffer) -> None:
         ...
 
 
@@ -195,47 +198,203 @@ cdef bytes _spirv_bytes(source):
     return data
 
 
+cdef dict _LAYOUT_CODES = {'float': 'f', 'int': 'i', 'uint': 'I', 'bool': 'I'}
+
+
+cdef object _block_layout(dict resource):
+    # The members of a block as one struct.Struct: every value where the
+    # SPIR-V puts it, the bytes between them and after them skipped.
+    cdef int cursor = 0
+    cdef int at, element, vector, vectors, width
+    cdef list parts = ['<']
+    for member in resource['members']:
+        if member['count'] == 0:
+            # The list the block ends with: as long as it is made.
+            continue
+        code = _LAYOUT_CODES.get(member['base'])
+        if code is None:
+            raise ValueError(
+                'ShaderBuffer: "{}" of "{}" has no layout of numbers'.format(
+                    member['name'], _label(resource)))
+        vectors = 1
+        width = member['rows']
+        if member['columns'] > 1:
+            vectors = member['rows'] if member['row_major'] \
+                else member['columns']
+            width = member['columns'] if member['row_major'] \
+                else member['rows']
+        for element in range(member['count']):
+            for vector in range(vectors):
+                at = member['offset'] + element * member['array_stride'] + \
+                    vector * member['matrix_stride']
+                if at < cursor:
+                    raise ValueError(
+                        'ShaderBuffer: "{}" of "{}" is not laid out as '
+                        'numbers of 4 bytes, one after the other'.format(
+                            member['name'], _label(resource)))
+                if at > cursor:
+                    parts.append('{}x'.format(at - cursor))
+                parts.append('{}{}'.format(width, code))
+                cursor = at + width * 4
+    if cursor > resource['size']:
+        raise ValueError(
+            'ShaderBuffer: "{}" is not laid out as numbers of 4 '
+            'bytes'.format(_label(resource)))
+    if cursor < resource['size']:
+        parts.append('{}x'.format(resource['size'] - cursor))
+    return struct.Struct(''.join(parts))
+
+
+cdef class ShaderBuffer:
+    def __cinit__(self, *args: object, **kwargs: object) -> None:
+        self._data = NULL
+        self._size = 0
+        self._capacity = 0
+        self._exports = 0
+        self._locked = False
+
+    def __init__(self, size: int = 0) -> None:
+        self._resize(size)
+
+    def __dealloc__(self) -> None:
+        PyMem_Free(self._data)
+        self._data = NULL
+
+    cdef int _reserve(self, Py_ssize_t capacity) except -1:
+        # Room for `capacity` bytes, in one piece that stays where it is
+        # until more is asked for.
+        cdef char *data
+        if capacity <= self._capacity and self._data != NULL:
+            return 0
+        if self._exports:
+            raise BufferError(
+                'ShaderBuffer: it cannot be given more room while a '
+                'memoryview of it is held')
+        capacity = max(capacity, 16)
+        data = <char *>PyMem_Realloc(self._data, capacity)
+        if data == NULL:
+            raise MemoryError()
+        self._data = data
+        self._capacity = capacity
+        return 0
+
+    cdef int _resize(self, Py_ssize_t size) except -1:
+        if size < 0:
+            raise ValueError('ShaderBuffer: a size is not negative')
+        if size == self._size and self._data != NULL:
+            return 0
+        if self._exports:
+            raise BufferError(
+                'ShaderBuffer: its size cannot change while a memoryview '
+                'of it is held')
+        if size > self._capacity or self._data == NULL:
+            # Twice what it had, so that a list that grows one element at
+            # a time is not moved each time.
+            self._reserve(max(size, self._capacity * 2))
+        if size > self._size:
+            memset(self._data + self._size, 0, size - self._size)
+        self._size = size
+        return 0
+
+    def __getbuffer__(self, Py_buffer *view, int flags):
+        PyBuffer_FillInfo(view, self, self._data, self._size, 0, flags)
+        self._exports += 1
+
+    def __releasebuffer__(self, Py_buffer *view):
+        self._exports -= 1
+
+    def __len__(self) -> int:
+        return self._size
+
+    @property
+    def size(self) -> int:
+        return self._size
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
+    @property
+    def block_size(self) -> int:
+        return 0 if self._resource is None else self._resource['size']
+
+    @property
+    def stride(self) -> int:
+        return 0 if self._resource is None else self._resource['stride']
+
+    @property
+    def members(self) -> tuple[Member, ...]:
+        return () if self._resource is None else self._resource['members']
+
+    @property
+    def layout(self) -> struct.Struct:
+        if self._layout is None:
+            if self._resource is None:
+                raise ValueError(
+                    'ShaderBuffer: it is not the buffer of a block, so it '
+                    'has no layout')
+            self._layout = _block_layout(self._resource)
+        return self._layout
+
+    def offset_of(self, name: str) -> int:
+        for member in self.members:
+            if member['name'] == name:
+                return member['offset']
+        raise KeyError(
+            'ShaderBuffer: no member called "{}" among: {}'.format(
+                name, ', '.join(m['name'] for m in self.members)
+                or 'none'))
+
+    def resize(self, size: int) -> None:
+        if self._locked and size != self._size:
+            raise ValueError(
+                'ShaderBuffer: its size is the {} bytes packed_size() '
+                'gave'.format(self._size))
+        self._resize(size)
+
+    def reserve(self, capacity: int) -> None:
+        self._reserve(capacity)
+
+
+cdef ShaderBuffer _buffer_for(dict resource):
+    # The buffer of a block, as long as the block is declared.
+    cdef ShaderBuffer buffer = ShaderBuffer.__new__(ShaderBuffer)
+    buffer._resource = resource
+    buffer._resize(resource['size'])
+    return buffer
+
+
 cdef class _Given:
     # What a block was given, and the bytes it is bound to at a draw. Read
     # when it is given and at VkShader.update(), never at a draw.
     cdef object value
     cdef dict resource
     cdef int mode
-    cdef bytearray buffer
+    cdef ShaderBuffer buffer
     cdef object data
 
     cdef int load(self) except -1:
         cdef dict resource = self.resource
-        cdef bytearray buffer
-        cdef Py_ssize_t length
+        cdef ShaderBuffer buffer
         if self.mode == _GIVEN_PACKS:
             # Into a buffer that is kept: of the size the object says, or,
-            # when it cannot say, one it sets the length of itself.
+            # when it leaves that to the shader, as long as the block is
+            # declared until the object says otherwise.
             size = self.value.packed_size()
             buffer = self.buffer
-            if size is None:
-                if buffer is None:
-                    length = resource['size']
-                    buffer = bytearray(length)
-            else:
+            if buffer is None:
+                buffer = _buffer_for(resource)
+                self.buffer = buffer
+            buffer._locked = False
+            if size is not None:
                 if not isinstance(size, int) or size < 0:
                     raise TypeError(
                         'VkShader: packed_size() of {} is a number of bytes '
                         'or None, not {!r}'.format(
                             type(self.value).__name__, size))
-                if buffer is None or len(buffer) != size:
-                    length = size
-                    buffer = bytearray(length)
-            self.buffer = buffer
+                buffer._resize(size)
+                buffer._locked = True
             self.value.pack(buffer)
-            if size is not None and len(buffer) != size:
-                length = len(buffer)
-                self.buffer = None
-                raise ValueError(
-                    'VkShader: pack() of {} left {} bytes in a buffer of the '
-                    '{} that packed_size() said: it writes where the values '
-                    'are (struct.pack_into) and adds nothing'.format(
-                        type(self.value).__name__, length, size))
             self.data = buffer
         elif self.mode == _GIVEN_COPIED:
             self.data = bytes(memoryview(self.value))
@@ -251,8 +410,8 @@ cdef _Given _given(value, dict resource):
     cdef _Given given = _Given.__new__(_Given)
     given.value = value
     given.resource = resource
-    if isinstance(value, (bytes, bytearray)):
-        # Bound as it is: a bytearray changed since is what is drawn with.
+    if isinstance(value, (bytes, bytearray, ShaderBuffer)):
+        # Bound as it is: what is written into it since is drawn with.
         given.mode = _GIVEN_AS_IS
         given.data = value
     elif isinstance(value, ShaderInput):
@@ -263,7 +422,7 @@ cdef _Given _given(value, dict resource):
         except TypeError:
             raise TypeError(
                 'VkShader: "{}" takes a ShaderInput (packed_size() and '
-                'pack()) or bytes, not {}'.format(
+                'pack()), a ShaderBuffer or bytes, not {}'.format(
                     _label(resource), type(value).__name__)) from None
         given.mode = _GIVEN_COPIED
     given.load()
@@ -527,7 +686,8 @@ cdef class VkShader:
                         member.offset + entry.count * 4 > size:
                     continue
             if self._host_buffers[member.resource] is None:
-                self._host_buffers[member.resource] = bytearray(size)
+                self._host_buffers[member.resource] = _buffer_for(
+                    resources[member.resource])
             self._member_count += 1
 
         for item in resources:
@@ -766,8 +926,8 @@ cdef class VkShader:
                 source = &host.modelview[0]
             else:
                 source = &host.opacity
-            base = PyByteArray_AS_STRING(<object>PyList_GET_ITEM(
-                self._host_buffers, member.resource)) + member.offset
+            base = (<ShaderBuffer>PyList_GET_ITEM(
+                self._host_buffers, member.resource))._data + member.offset
             if member.vectors == 0:
                 memcpy(base, source, member.count * sizeof(float))
                 continue
@@ -839,7 +999,10 @@ cdef class VkShader:
                 binding = &self._bindings[count]
                 memset(binding, 0, sizeof(vkgl_binding))
                 binding.resource = index
-                if isinstance(data, bytes):
+                if isinstance(data, ShaderBuffer):
+                    binding.data = (<ShaderBuffer>data)._data
+                    binding.size = (<ShaderBuffer>data)._size
+                elif isinstance(data, bytes):
                     binding.data = PyBytes_AS_STRING(data)
                     binding.size = PyBytes_GET_SIZE(data)
                 else:

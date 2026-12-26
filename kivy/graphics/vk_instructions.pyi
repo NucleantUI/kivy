@@ -7,30 +7,25 @@ through the OpenGL names. Shaders are SPIR-V modules (``.spv`` files, as
 PySpirv writes them), what they are given is read out of the SPIR-V, and a
 canvas can run shaders over what was drawn into it::
 
-    import struct
-    from typing import ClassVar
-
     from kivy.graphics import Color, Rectangle
     from kivy.graphics.vk_instructions import (
-        ShaderInput, VkCanvas, VkShader)
+        ShaderBuffer, ShaderInput, VkCanvas, VkShader)
     from kivy.uix.widget import Widget
 
 
     class Ripple(ShaderInput):
-        # The class the shader was written for: packs itself the way the
-        # shader's structure is laid out, into the buffer the shader keeps
-        # for it.
-        LAYOUT: ClassVar[struct.Struct] = struct.Struct('<2f')
-
+        # The class the shader was written for: packs itself into the
+        # buffer the shader keeps for it, with the layout the buffer read
+        # out of the shader.
         def __init__(self, strength: float, speed: float) -> None:
             self.strength: float = strength
             self.speed: float = speed
 
-        def packed_size(self) -> int:
-            return self.LAYOUT.size
+        def packed_size(self) -> None:
+            return None
 
-        def pack(self, into: bytearray) -> None:
-            self.LAYOUT.pack_into(into, 0, self.strength, self.speed)
+        def pack(self, into: ShaderBuffer) -> None:
+            into.layout.pack_into(into, 0, self.strength, self.speed)
 
 
     class Picture(Widget):
@@ -66,6 +61,7 @@ row.
 .. versionadded:: 3.0.0
 '''
 
+import struct
 from array import array
 from collections.abc import Mapping, Sequence
 from os import PathLike
@@ -76,7 +72,7 @@ from kivy.graphics.instructions import Canvas, Instruction, InstructionGroup
 from kivy.graphics.texture import Texture
 
 __all__ = (
-    'ShaderInput', 'VkShader', 'VkImage', 'VkInstruction',
+    'ShaderInput', 'ShaderBuffer', 'VkShader', 'VkImage', 'VkInstruction',
     'VkInstructionGroup', 'VkCanvas', 'VkRenderContext', 'VkDraw', 'VkMesh',
     'spirv_assemble')
 
@@ -87,7 +83,8 @@ ShaderSource: TypeAlias = SpirvSource | tuple[SpirvSource, str]
 '''A module, or a module and the name of the entry point to take from it.'''
 
 BytesLike: TypeAlias = (
-    bytes | bytearray | memoryview | array[float] | array[int])
+    'bytes | bytearray | memoryview | array[float] | array[int] '
+    '| ShaderBuffer')
 '''The bytes of a block, from anything that has the buffer protocol.'''
 
 TextureSource: TypeAlias = 'Texture | VkImage | VkCanvas'
@@ -159,6 +156,103 @@ class Resource(TypedDict):
     '''Of a block.'''
 
 
+class ShaderBuffer:
+    '''The bytes of one block of a shader: what a :class:`ShaderInput`
+    packs itself into.
+
+    It is memory of its own, of a size that is asked for and never changes
+    by itself: there is nothing to add to it with, so packing writes at
+    offsets and makes nothing. It has the buffer protocol, so
+    ``struct.pack_into`` and the ``pack_into`` of a ``struct.Struct`` write
+    into it, and ``bytes()``, ``memoryview()`` and ``struct.unpack`` read
+    it.
+
+    The buffer a shader hands to :meth:`ShaderInput.pack` knows the block
+    it is for, as the SPIR-V declares it: :attr:`members` with their
+    offsets, and :attr:`layout`, which has the alignment of the block in
+    it::
+
+        def pack(self, into: ShaderBuffer) -> None:
+            # struct Glow { vec3 tint; float blend; vec2 at; } needs no
+            # padding spelled out: the layout skips what lies between.
+            red, green, blue = self.tint
+            into.layout.pack_into(
+                into, 0, red, green, blue, self.blend, self.x, self.y)
+
+    One made by hand, ``ShaderBuffer(size)``, is bytes and no more; a
+    shader takes it as :attr:`VkShader.input` and binds it as it is.
+
+    Its memory is one piece, aligned for any number, that stays where it
+    is until the buffer needs more room than it has.
+
+    :Parameters:
+        `size`: int, defaults to 0
+            Its size in bytes, all zeros.
+    '''
+
+    def __init__(self, size: int = 0) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def __buffer__(self, flags: int, /) -> memoryview: ...
+
+    def __release_buffer__(self, view: memoryview, /) -> None: ...
+
+    @property
+    def size(self) -> int:
+        '''Its size in bytes: what a draw gives the shader.'''
+
+    @property
+    def capacity(self) -> int:
+        '''The bytes it has room for without being moved.'''
+
+    @property
+    def block_size(self) -> int:
+        '''The size of the block as the shader declares it, without the
+        list it may end with. 0 for a buffer made by hand.'''
+
+    @property
+    def stride(self) -> int:
+        '''The bytes of one element of the list the block ends with: the
+        elements start at :attr:`block_size`. 0 when it ends with none.'''
+
+    @property
+    def members(self) -> tuple[Member, ...]:
+        '''The members of the block. Empty for a buffer made by hand.'''
+
+    @property
+    def layout(self) -> struct.Struct:
+        '''The block as a ``struct.Struct``, made once: its members in
+        the order of the shader, each a number or the numbers of a vector
+        (a matrix column by column, an array element by element), with the
+        bytes between them and after them skipped. Its size is
+        :attr:`block_size`; the list a block may end with is not in it.
+
+        Raises ``ValueError`` for a buffer made by hand, and for a block
+        that is not made of numbers of 4 bytes.'''
+
+    def offset_of(self, name: str) -> int:
+        '''Where the member `name` starts (``'value.blend'``). Raises
+        ``KeyError`` when the block has none of the name.'''
+
+    def resize(self, size: int) -> None:
+        '''Give it another size. What it held stays, as far as it fits, and
+        what is new is zeros. Within its :attr:`capacity` nothing is moved;
+        beyond it the room is doubled.
+
+        For an input whose block ends with a list::
+
+            into.resize(into.block_size + len(self.items) * into.stride)
+
+        Raises ``ValueError`` in a :meth:`ShaderInput.pack` whose
+        :meth:`~ShaderInput.packed_size` gave the size, and
+        ``BufferError`` while a ``memoryview`` of the buffer is held.'''
+
+    def reserve(self, capacity: int) -> None:
+        '''Make room for `capacity` bytes now, so that sizes up to it move
+        nothing later.'''
+
+
 @runtime_checkable
 class ShaderInput(Protocol):
     '''What a :class:`VkShader` takes as its input: an object that packs
@@ -167,23 +261,22 @@ class ShaderInput(Protocol):
     A SPIR-V shader has no uniforms to set one by one. It has a block, and
     the object given as :attr:`VkShader.input` writes the bytes of that
     block, in the layout the shader declares (``std430`` for PySpirv's
-    ``ShaderInput`` block: a ``vec3`` is aligned like a ``vec4``, and so on)::
+    ``ShaderInput`` block: a ``vec3`` is aligned like a ``vec4``, and so
+    on). The :class:`ShaderBuffer` it writes into has that layout::
 
         class Mix(ShaderInput):
-            LAYOUT: ClassVar[struct.Struct] = struct.Struct('<4ff')
-
             def __init__(
                     self, tint: tuple[float, float, float, float],
                     blend: float) -> None:
                 self.tint: tuple[float, float, float, float] = tint
                 self.blend: float = blend
 
-            def packed_size(self) -> int:
-                return self.LAYOUT.size
+            def packed_size(self) -> None:
+                return None
 
-            def pack(self, into: bytearray) -> None:
+            def pack(self, into: ShaderBuffer) -> None:
                 red, green, blue, alpha = self.tint
-                self.LAYOUT.pack_into(
+                into.layout.pack_into(
                     into, 0, red, green, blue, alpha, self.blend)
 
     The shader keeps one buffer for the object and hands that same buffer
@@ -193,31 +286,28 @@ class ShaderInput(Protocol):
     the buffer.
 
     Having the two functions is enough: the class need not be a subclass.
-    :attr:`VkShader.resources` tells the offset of every member.
     '''
 
     def packed_size(self) -> int | None:
-        '''How many bytes :meth:`pack` writes, when that is known before it
-        packs: the buffer :meth:`pack` is handed is then exactly that long,
-        and every value has its fixed place in it. Asked before each
-        :meth:`pack`; a buffer of the new length is made only when the
-        number is not the one of the last time.
+        '''How many bytes :meth:`pack` writes, when the object knows: the
+        buffer :meth:`pack` is handed is then exactly that long and stays
+        so, and every value has its fixed place in it. Asked before each
+        :meth:`pack`; the buffer is given another size only when the number
+        is not the one of the last time.
 
-        None when it is not known: :meth:`pack` then sets the length of the
-        buffer itself.'''
+        None when the object leaves it to the buffer: the buffer then
+        comes as long as the block is declared, or as the last
+        :meth:`pack` left it, and :meth:`pack` may
+        :meth:`~ShaderBuffer.resize` it, for a block that ends with a
+        list.'''
 
-    def pack(self, into: bytearray) -> None:
-        '''Write the values into `into`, each at its offset:
-        ``struct.pack_into``, or the ``pack_into`` of a ``struct.Struct``
-        made once.
+    def pack(self, into: ShaderBuffer) -> None:
+        '''Write the values into `into`, each at its offset: the
+        ``pack_into`` of :attr:`ShaderBuffer.layout`, of a
+        ``struct.Struct`` made once, or ``struct.pack_into``.
 
         `into` is the shader's buffer for this object, the same one at
-        every call, holding what the last call wrote. When
-        :meth:`packed_size` gave its length, the length must be left as it
-        is: adding to the buffer (``into += ...``) is a ``ValueError``.
-        When :meth:`packed_size` gave None, the buffer comes as the last
-        call left it (the first time as long as the block is declared, all
-        zeros) and this sets its length where it has to change.'''
+        every call, holding what the last call wrote.'''
 
 
 def spirv_assemble(text: str | bytes) -> bytes:
@@ -342,9 +432,9 @@ class VkShader:
 
         * a :class:`ShaderInput`, which packs itself into a buffer the
           shader keeps for it, now and at every :meth:`update`;
-        * ``bytes`` or a ``bytearray``, bound as they are: what is written
-          into the bytearray afterwards is what is drawn with, once
-          :meth:`update` has said so;
+        * ``bytes``, a ``bytearray`` or a :class:`ShaderBuffer`, bound as
+          they are: what is written into them afterwards is what is drawn
+          with, once :meth:`update` has said so;
         * anything else with the buffer protocol (``array.array``, a
           ``memoryview``), copied now and at every :meth:`update`;
         * None for nothing.
@@ -417,7 +507,7 @@ class VkShader:
         again, and the canvases using the shader are drawn again.
 
         Needed after changing the input object itself, or the bytes of a
-        bytearray that was given: setting :attr:`input`, a texture or a
+        buffer that was given: setting :attr:`input`, a texture or a
         block does it. Also after what a texture holds has changed, for
         the shader to draw with it now. What :meth:`ShaderInput.pack`
         raises is raised here.'''
